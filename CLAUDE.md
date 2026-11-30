@@ -433,7 +433,7 @@ commits. This is the whole point: accumulate many changes on trunk, release them
 
 **Two operations:**
 
-1. **`/ship` — daily work.** Commit + push to the current branch. Small/low-risk work can go
+1. **`/commit-push` — daily work.** Commit + push to the current branch. Small/low-risk work can go
    straight to master; use a short-lived `feature/…`/`fix/…`/`chore/…` branch for big or
    abandon-able changes, then merge to master when done. Nothing here deploys.
 
