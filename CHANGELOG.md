@@ -6,6 +6,8 @@ All notable changes to Programmarr are documented here. This project follows
 
 ## [Unreleased]
 
+## [0.9.2] — 2026-11-30
+
 ### Fixed
 
 - **Live-channel change summaries list titles in a stable order** (#45). Titles with the
