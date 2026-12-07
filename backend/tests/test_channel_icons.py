@@ -121,3 +121,15 @@ def test_bad_mode_422(chdir_data, tunarr_ok):
     with pytest.raises(HTTPException) as e:
         _call(5, {"mode": "sparkly"})
     assert e.value.status_code == 422
+
+
+def test_editor_save_keeps_icon_pin(chdir_data):
+    """#48: the editor's PUT never sends `icon`; the saved pin must survive."""
+    pin = {"mode": "custom", "url": "http://x/i.png", "pinned": True}
+    data = json.loads((chdir_data / "channels.json").read_text())
+    data["channels"][0]["icon"] = pin
+    (chdir_data / "channels.json").write_text(json.dumps(data))
+    channels_router.update_channel(5, {"number": 5, "name": "Scary", "shuffle": "shuffle",
+                                       "content": ["It"]})
+    saved = _saved_channel(chdir_data)
+    assert saved["name"] == "Scary" and saved["icon"] == pin

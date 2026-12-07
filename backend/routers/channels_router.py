@@ -76,6 +76,11 @@ def update_channel(number: int, channel: dict):
     data = load()
     for i, ch in enumerate(data.get("channels", [])):
         if ch.get("number") == number:
+            # The icon pin is owned by POST /channels/{n}/icon; the editor's
+            # payload never carries it, so keep the saved one (#48).
+            channel.pop("icon", None)
+            if "icon" in ch:
+                channel["icon"] = ch["icon"]
             data["channels"][i] = channel
             save(data)
             return {"ok": True}
