@@ -292,6 +292,10 @@ numbered around them, and **Nuke** / "Wipe all" wipes only the server you're bui
 - Running `create.py` directly skips all of this: it deploys exactly the file you give it,
   both servers' channels included, and its wipe doesn't spare the other server's channels.
   Use `programmarr.py` (or the web app) to keep them.
+- **Deploy after generating.** The CLI rewrites `channels.json` when it generates, before it
+  deploys. If you generate channels for one server and then skip the deploy, that server's
+  older channels drop out of `channels.json` while still in Tunarr, and a later "Wipe all" for
+  the other server can delete them. Deploy each run you generate before switching servers.
 
 ### Channel Numbering
 
