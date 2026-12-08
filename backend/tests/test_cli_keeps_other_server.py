@@ -579,3 +579,38 @@ def test_merge_parked_keeps_everything_and_dedupes_by_number_and_server():
     old = [_jf(2, "J2 old"), _plex(1, "P1"), _jf(5, "J5")]
     assert channel_engine.merge_parked(old, [_jf(2, "J2 new"), _plex(3, "P3")]) == [
         _plex(1, "P1"), _jf(2, "J2 new"), _plex(3, "P3"), _jf(5, "J5")]
+
+
+def _settle_fails(monkeypatch, exc):
+    def boom(*a, **k):
+        raise exc
+    monkeypatch.setattr(channel_engine, "settle_kept_sidecar", boom)
+
+
+@pytest.mark.parametrize("exc", [OSError("locked"),
+                                 channel_engine.ChannelEngineError("can't be read")])
+def test_restore_warns_and_carries_on_when_settling_fails(cli, tmp_path, monkeypatch,
+                                                         capsys, exc):
+    _write(tmp_path / "channels.json", _record([_plex(1, "P1")]))
+    _settle_fails(monkeypatch, exc)
+    cli.restore_kept_channels([_jf(2, "J2")])
+    assert _read(tmp_path / "channels.json")["channels"] == [_plex(1, "P1"), _jf(2, "J2")]
+    assert channel_engine.KEPT_SIDECAR in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("exc", [OSError("locked"),
+                                 channel_engine.ChannelEngineError("can't be read")])
+def test_no_ai_warns_and_exits_zero_when_settling_fails(no_ai, tmp_path, monkeypatch,
+                                                       capsys, exc):
+    _settle_fails(monkeypatch, exc)
+    out = no_ai()                       # no SystemExit: the run succeeds
+    assert _read(out)["channels"]
+    assert "WARNING" in capsys.readouterr().out
+
+
+def test_collections_warn_and_carry_on_when_settling_fails(collections, tmp_path, monkeypatch,
+                                                           capsys):
+    _write(tmp_path / "channels.json", _record([_plex(1, "Low")]))
+    _settle_fails(monkeypatch, OSError("locked"))
+    assert collections("--base", "80")
+    assert "WARNING" in capsys.readouterr().out

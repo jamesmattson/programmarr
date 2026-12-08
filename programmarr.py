@@ -221,7 +221,10 @@ def restore_kept_channels(kept):
     with open(path, "w", encoding="utf-8") as f:
         json.dump(data, f, indent=2)
     # channels.json holds them again: the sidecar parked for this import goes.
-    channel_engine.settle_kept_sidecar(path, data["channels"], session_server())
+    try:
+        channel_engine.settle_kept_sidecar(path, data["channels"], session_server())
+    except (OSError, channel_engine.ChannelEngineError) as e:
+        warn(f"Couldn't tidy {channel_engine.KEPT_SIDECAR} ({e}); channels.json is saved.")
     success(f"Kept {len(kept)} {server_label(kept)} channel(s) in channels.json.")
     for old, new in moved:
         warn(f"Channel #{old} moved to #{new} (#{old} belongs to a kept channel).")

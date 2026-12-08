@@ -2442,7 +2442,7 @@ class DeployRequest(BaseModel):
     no_delete: bool = False
 
 
-def _reconcile_channels_json(protected_numbers: list[int]) -> None:
+def _reconcile_channels_json(protected_numbers: list[int], no_delete: bool = False) -> None:
     """Write channels.json to mirror what create.py ACTUALLY pushed, then clear staging files.
 
     The deployed set is deploy_temp.json — the selected, number-remapped subset that
@@ -2484,9 +2484,11 @@ def _reconcile_channels_json(protected_numbers: list[int]) -> None:
 
     with open(canon_path, "w", encoding="utf-8") as f:
         json.dump(out, f, indent=2, ensure_ascii=False)
-    # The parked channels are in channels.json again. A full wipe (nothing protected)
-    # rebuilt this server's channels, so its own parked ones are gone from Tunarr too.
-    _settle_parked(out.get("channels", []), server, rebuilt=not protected_numbers)
+    # The parked channels are in channels.json again. A full wipe (nothing protected,
+    # deletes allowed) rebuilt this server's channels, so its own parked ones are gone
+    # from Tunarr too; with --no-delete they may still be there and stay parked.
+    _settle_parked(out.get("channels", []), server,
+                   rebuilt=not protected_numbers and not no_delete)
 
     # Persist managed_names so surgical-deploy knows which channels the planner owns.
     deployed_names = [(c.get("name") or "").strip() for c in deployed_channels if c.get("name")]
@@ -2506,7 +2508,8 @@ def _reconcile_channels_json(protected_numbers: list[int]) -> None:
             p.unlink()
 
 
-async def _deploy_and_reconcile(args: list[str], protected_numbers: list[int]):
+async def _deploy_and_reconcile(args: list[str], protected_numbers: list[int],
+                                no_delete: bool = False):
     """Stream create.py; reconcile channels.json from the deployed set on success.
 
     Reconcile runs BEFORE forwarding the terminal 'done' event so any client
@@ -2521,7 +2524,7 @@ async def _deploy_and_reconcile(args: list[str], protected_numbers: list[int]):
                 payload = None
             if payload and payload.get("type") == "done" and payload.get("returncode") == 0:
                 try:
-                    _reconcile_channels_json(protected_numbers)
+                    _reconcile_channels_json(protected_numbers, no_delete)
                 except Exception as e:
                     yield f"data: {json.dumps({'type': 'line', 'text': f'WARNING: reconcile failed: {e}'})}\n\n"
         yield chunk
@@ -2569,7 +2572,7 @@ async def run_deploy_selective(req: DeployRequest):
         args += ["--protect", ",".join(str(n) for n in protect)]
     elif req.protected_numbers:
         args += ["--protect", ",".join(str(n) for n in req.protected_numbers)]
-    return _sse(_deploy_and_reconcile(args, req.protected_numbers))
+    return _sse(_deploy_and_reconcile(args, req.protected_numbers, req.no_delete))
 
 
 @router.get("/pipeline/draft")

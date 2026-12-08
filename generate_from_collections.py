@@ -226,7 +226,11 @@ def main():
     with open(args.json, "w", encoding="utf-8") as f:
         json.dump(data, f, indent=2, ensure_ascii=False)
     # Collections rebuild only the collection block: other parked Plex channels stay.
-    channel_engine.settle_kept_sidecar(args.json, data["channels"], "plex", rebuilt=False)
+    try:
+        channel_engine.settle_kept_sidecar(args.json, data["channels"], "plex", rebuilt=False)
+    except (OSError, channel_engine.ChannelEngineError) as e:
+        print(f"WARNING: couldn't tidy {channel_engine.KEPT_SIDECAR} ({e}); "
+              f"{args.json} is saved.")
 
     print(f"\nWrote {len(data['channels'])} channels to {args.json}")
     print(f"  {len(kept)} kept + {len(new_channels)} collection channels "

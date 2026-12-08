@@ -674,3 +674,17 @@ def test_config_status_lists_parked_channels(env, monkeypatch):
     assert _status(env, monkeypatch)["kept_channel_numbers"] == [2, 4]
     (env.data / SIDECAR).write_text("{not json", encoding="utf-8")
     assert _status(env, monkeypatch)["kept_channel_numbers"] == [4]
+
+
+def test_no_delete_nuke_leaves_own_parked_channels_parked(env):
+    """--no-delete deletes nothing in Tunarr, so it isn't a full rebuild."""
+    env.config(BOTH_CFG)
+    env.write("channels.json", _channels_file([_jf(4, "Jelly")]))
+    env.write(SIDECAR, _channels_file([_plex(7, "Parked Plex")]))
+    env.write("channels.draft.json", _channels_file([_plex(1, "New")]))
+    sels = [env.pr.DeploySelection(original_number=1, deploy_number=1, include=True)]
+    out = env.drain(asyncio.run(env.pr.run_deploy_selective(
+        env.pr.DeployRequest(selections=sels, no_delete=True))))
+    assert '"returncode": 0' in out
+    assert "--no-delete" in [r for r in env.runs if r["tag"] == "deploy"][0]["args"]
+    assert env.read(SIDECAR)["channels"] == [_plex(7, "Parked Plex")]

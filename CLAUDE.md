@@ -375,12 +375,13 @@ with interleaved/4 by default; editable per channel in the Channels editor.
   `create.py` run by hand deploys exactly the file it's given). The other server's channels are
   never created, updated or deleted. During a CLI AI paste they're parked in
   `channels.kept.json` (gitignored) so an aborted or failed paste can't lose them; every keep
-  decision merges it until a successful write settles it. Nuke **always** protects them via `--protect` — judged by
-  their channels.json tags, not config, so they survive that server being removed from config —
-  and numbering steps over them (`channel_blocks.assign_numbers(skip=…)`).
-- **Deploys refuse before anything runs** on an unreadable channels.json, a mixed draft
-  (channels of a server other than the draft's), or a new channel taking another server's number
-  — status codes in [`docs/api.md`](docs/api.md).
+  decision, web routes included, merges it until a successful write settles it. Nuke **always**
+  protects them via `--protect` — judged by their channels.json tags, not config, so they
+  survive that server being removed from config — and numbering steps over them
+  (`channel_blocks.assign_numbers(skip=…)`).
+- **Deploys refuse before anything runs** on an unreadable channels.json or
+  `channels.kept.json`, a mixed draft (channels of a server other than the draft's), or a new
+  channel taking another server's number — status codes in [`docs/api.md`](docs/api.md).
 - **Resolution is per server.** The scheduler, surgical updates and `create.py` build one index
   per server. The scheduler and surgical updates skip a server whose index fails, leaving its
   channels untouched; `create.py` stops before any change. The editor lookup takes

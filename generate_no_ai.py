@@ -336,7 +336,11 @@ def main():
 
     with open(args.out, "w", encoding="utf-8") as f:
         json.dump(output, f, indent=2, ensure_ascii=False)
-    channel_engine.settle_kept_sidecar(args.out, channels, server)
+    try:
+        channel_engine.settle_kept_sidecar(args.out, channels, server)
+    except (OSError, channel_engine.ChannelEngineError) as e:
+        print(f"WARNING: couldn't tidy {channel_engine.KEPT_SIDECAR} ({e}); "
+              f"{args.out} is saved.")
 
     print(f"\nWrote {len(channels)} channels to {args.out}")
     print("Edit placeholder channels (content: []) before running create.py")
