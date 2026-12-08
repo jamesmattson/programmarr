@@ -31,6 +31,10 @@ class ConfigModel(BaseModel):
     # Whether the app polls GitHub for a newer release (the in-app update banner).
     # Default on; stored explicitly so the falsy-prune below can't drop a False.
     update_check_enabled: bool = True
+    # Jellyfin (read-only for now: no Settings field sends these yet). None = not sent,
+    # so a Settings save leaves keys edited by hand in config.json alone.
+    jellyfin_url: str | None = None
+    jellyfin_api_key: str | None = None
 
 
 def _norm_url(u) -> str:
@@ -66,6 +70,13 @@ def saved_tunarr_password_for(cfg: dict, url: str) -> str:
     return ""
 
 
+def saved_jellyfin_key_for(cfg: dict, url: str) -> str:
+    """The stored Jellyfin API key, only if `url` is the saved Jellyfin URL (see above)."""
+    if _norm_url(url) and _norm_url(url) == _norm_url(cfg.get("jellyfin_url")):
+        return cfg.get("jellyfin_api_key", "")
+    return ""
+
+
 def _path() -> Path:
     return DATA_DIR / "config.json"
 
@@ -89,6 +100,8 @@ def get_config():
         config["tmdb_api_key"] = MASK
     if config.get("tunarr_password"):
         config["tunarr_password"] = MASK
+    if config.get("jellyfin_api_key"):
+        config["jellyfin_api_key"] = MASK
     if config.get("plex_servers"):
         config["plex_servers"] = [
             {**s, "token": MASK} if s.get("token") else s
@@ -112,6 +125,19 @@ def save_config(config: ConfigModel):
     for field in ("auth_password", "plex_token", "tmdb_api_key", "tunarr_password"):
         if data.get(field) == MASK:
             data[field] = existing.get(field, "")
+    # Jellyfin keys only change when the request sends them (None = leave as saved).
+    for field in ("jellyfin_url", "jellyfin_api_key"):
+        if data.get(field) is None:
+            data.pop(field, None)
+    jf_url = data.get("jellyfin_url", existing.get("jellyfin_url"))
+    jf_url_changed = _norm_url(jf_url) != _norm_url(existing.get("jellyfin_url"))
+    if data.get("jellyfin_api_key") == MASK:
+        if jf_url_changed and _norm_url(jf_url):
+            raise HTTPException(400, "Re-enter the Jellyfin API key to change the Jellyfin URL.")
+        data["jellyfin_api_key"] = saved_jellyfin_key_for(existing, jf_url)
+    elif jf_url_changed and not data.get("jellyfin_api_key"):
+        # A new (or cleared) URL never inherits the saved key: it would go to that host.
+        data["jellyfin_api_key"] = ""
     # Lists must bypass the falsy-prune below ([] is falsy but meaningful as "no change").
     # channel_order: only overwrite when non-empty so an Onboarding save can't wipe it.
     order = data.pop("channel_order", None) or []

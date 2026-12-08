@@ -159,6 +159,66 @@ def get_plex_sources(tunarr_url):
     return [s for s in sources if s.get("type") == "plex"]
 
 
+# The media servers whose Tunarr libraries Programmarr reads. Tunarr returns the same
+# program shape for every source type, so the scan doesn't care which one it reads —
+# but a channel only ever plays from ONE of them (see build_library_index's `server`).
+SERVER_TYPES = ("plex", "jellyfin")
+SERVER_NAMES = {"plex": "Plex", "jellyfin": "Jellyfin"}
+
+
+def get_jellyfin_sources(tunarr_url):
+    sources = api(tunarr_url, "GET", "/api/media-sources") or []
+    return [s for s in sources if s.get("type") == "jellyfin"]
+
+
+def _sources_for(tunarr_url, server):
+    # Plex goes through get_plex_sources so its callers (and the tests that stand in
+    # for it) see exactly the calls they always did.
+    return get_plex_sources(tunarr_url) if server == "plex" else get_jellyfin_sources(tunarr_url)
+
+
+def configured_servers(cfg):
+    """Which media servers are set up in Programmarr's config, in SERVER_TYPES order.
+
+    Plex: plex_servers, or the legacy plex_url + plex_token pair. Jellyfin: both
+    jellyfin_url and jellyfin_api_key. Pure — the caller passes the loaded config."""
+    cfg = cfg or {}
+    out = []
+    if any(s.get("url") and s.get("token") for s in cfg.get("plex_servers") or [])             or (cfg.get("plex_url") and cfg.get("plex_token")):
+        out.append("plex")
+    if cfg.get("jellyfin_url") and cfg.get("jellyfin_api_key"):
+        out.append("jellyfin")
+    return out
+
+
+def server_not_set_up_error(server, cfg):
+    """A ChannelEngineError when Tunarr is to be read for `server` but that server isn't
+    set up in Programmarr (a half-finished setup), else None. Says exactly what is
+    missing rather than pointing the person at the other server."""
+    if server in configured_servers(cfg):
+        return None
+    if server == "jellyfin":
+        return ChannelEngineError(
+            "Tunarr has a Jellyfin source, but Jellyfin isn't set up in Programmarr yet. "
+            "Add jellyfin_url and jellyfin_api_key to Programmarr's config.json, then run again."
+        )
+    return ChannelEngineError(
+        "Tunarr has a Plex source, but Plex isn't set up in Programmarr yet. "
+        "Add plex_url and plex_token (or plex_servers) to Programmarr's config.json, then run again."
+    )
+
+
+def server_missing_error(server):
+    """The error for a run whose server has no source in Tunarr. The fix is to add that
+    server to Tunarr — never to read the other server's libraries instead."""
+    name = SERVER_NAMES.get(server, server)
+    return ChannelEngineError(
+        f"Tunarr has no {name} media source. Add your {name} server to Tunarr first "
+        f"(Settings -> Media Sources), then run Programmarr again. These channels play "
+        f"only from {name}, so Programmarr won't use another server's libraries instead."
+    )
+
+
 def get_tunarr_version(tunarr_url):
     """Tunarr's self-reported version string, or None if it won't say.
 
@@ -191,13 +251,15 @@ def _version_suffix(tunarr_url):
     return f" (Tunarr reports version {v}.)" if v else ""
 
 
-def _no_plex_source_error(tunarr_url):
-    """Build an honest error for a Tunarr with no Plex media source.
+def _no_supported_source_error(tunarr_url, server=None):
+    """Build an honest error for a Tunarr with no source Programmarr can read.
 
-    Tunarr also supports jellyfin/emby/local sources. Programmarr's metadata
-    layer is Plex-only, so those users are genuinely unsupported — but telling
-    them "No Plex source found" reads like a broken Plex connection and sends
-    them debugging the wrong thing. Name what was actually there.
+    Tunarr also supports emby/local sources, which Programmarr can't read — but
+    telling those users "No Plex source found" reads like a broken Plex connection
+    and sends them debugging the wrong thing. Name what was actually there.
+
+    With `server` ("plex"/"jellyfin"), the run needs that one server: if Tunarr
+    answered and simply has none of it, say to add it (server_missing_error).
     """
     sources = api(tunarr_url, "GET", "/api/media-sources")
     if sources is None:
@@ -233,13 +295,16 @@ def _no_plex_source_error(tunarr_url):
         )
     if not sources:
         return ChannelEngineError(
-            "Tunarr has no media sources configured. Add your Plex server in "
-            "Tunarr first (Settings -> Media Sources), then run Programmarr."
+            f"Tunarr has no media sources configured. Add your {SERVER_NAMES.get(server, 'Plex')} "
+            "server in Tunarr first (Settings -> Media Sources), then run Programmarr."
         )
+    if server == "jellyfin":
+        return server_missing_error(server)
+    # A Plex run (server "plex" or none named) keeps the message Plex users always got.
     found = sorted({s.get("type", "unknown") for s in sources})
     return ChannelEngineError(
         "Programmarr currently requires a Plex-backed Tunarr source. "
-        f"Found: {', '.join(found)}. Jellyfin/Emby support is not implemented yet."
+        f"Found: {', '.join(found)}. Emby and local-folder sources are not supported."
     )
 
 
@@ -257,6 +322,12 @@ def _no_plex_source_error(tunarr_url):
 # knows about (home recordings, say) have only the last two, which is why both are kept.
 
 _ID_PRIORITY = ("tmdb", "plex", "tunarr")
+# Jellyfin items also keep their IMDb number. Plex items deliberately don't (Tunarr
+# sends one for them too): adding it would change every Plex user's saved channels.
+_JELLYFIN_ID_PRIORITY = ("tmdb", "imdb", "jellyfin", "tunarr")
+_ID_PRIORITY_FOR = {"plex": _ID_PRIORITY, "jellyfin": _JELLYFIN_ID_PRIORITY}
+# Every id the index is keyed by, in any server's priority order.
+_ALL_ID_SOURCES = ("tmdb", "imdb", "plex", "jellyfin", "tunarr")
 
 
 def _identifier_map(obj):
@@ -270,27 +341,27 @@ def _identifier_map(obj):
     return out
 
 
-def _ids_for(obj, tunarr_id):
+def _ids_for(obj, tunarr_id, server="plex"):
     ids = _identifier_map(obj)
-    if ids.get("plex"):
-        # Plex ids are only unique per Plex server; two servers can reuse a number.
-        ids["plex"] = f"{obj.get('mediaSourceId', '')}:{ids['plex']}"
+    if ids.get(server):
+        # A server's own ids are only unique per server; two servers can reuse a number.
+        ids[server] = f"{obj.get('mediaSourceId', '')}:{ids[server]}"
     if tunarr_id:
         ids["tunarr"] = str(tunarr_id)
     # Keep only the numbers we actually look things up by, so what gets saved into a
     # channel stays small.
-    return {s: ids[s] for s in _ID_PRIORITY if s in ids}
+    return {s: ids[s] for s in _ID_PRIORITY_FOR[server] if s in ids}
 
 
-def _movie_item(p):
+def _movie_item(p, server="plex"):
     prog = p.get("program", {})
     return {"type": "Movie", "title": prog.get("title", ""), "programs": [p],
-            "ids": _ids_for(prog, p.get("id") or prog.get("uuid")), "year": prog.get("year")}
+            "ids": _ids_for(prog, p.get("id") or prog.get("uuid"), server), "year": prog.get("year")}
 
 
-def _show_item(show, show_id):
+def _show_item(show, show_id, server="plex"):
     return {"type": "TV", "title": show.get("title", ""), "showId": show_id, "programs": [],
-            "ids": _ids_for(show, show_id), "year": show.get("year")}
+            "ids": _ids_for(show, show_id, server), "year": show.get("year")}
 
 
 def _best_copy(items):
@@ -304,7 +375,7 @@ def _build_id_index(movie_items, show_items):
     by_id = {"movie": {}, "show": {}}
     for kind, items in kinds.items():
         for item in items:
-            for source in _ID_PRIORITY:
+            for source in _ALL_ID_SOURCES:
                 value = item["ids"].get(source)
                 if value:
                     by_id[kind].setdefault((source, value), []).append(item)
@@ -335,18 +406,40 @@ def find_by_plex_id(kind, plex_id, id_index):
     return found[0] if len(found) == 1 else None
 
 
-def _scan_tunarr_library(tunarr_url):
-    """One pass over every enabled Plex-backed movie and TV library Tunarr has. Builds
-    both the by-title maps and the raw items the id index is made from, so a library is
-    fetched once."""
-    plex_sources = get_plex_sources(tunarr_url)
-    if not plex_sources:
-        raise _no_plex_source_error(tunarr_url)
+def _pick_sources(tunarr_url, server):
+    """(server, sources) for one scan. Every index holds ONE server's copies.
+
+    `server` given: only that server's sources; none in Tunarr is an error saying to add
+    it — never a read of the other server's libraries. `server` None: strictly Plex,
+    with exactly the Tunarr calls and errors it had before Jellyfin support — a channel
+    with no server is a Plex channel and never gets Jellyfin copies.
+
+    /api/media-sources is asked at most twice: once for the sources, and once more only
+    when building the error (as before Jellyfin support)."""
+    if server is not None:
+        if server not in SERVER_TYPES:
+            raise ChannelEngineError(f"Unknown media server {server!r}; expected one of "
+                                     + ", ".join(SERVER_TYPES) + ".")
+        sources = _sources_for(tunarr_url, server)
+        if not sources:
+            raise _no_supported_source_error(tunarr_url, server)
+        return server, sources
+    sources = get_plex_sources(tunarr_url)
+    if not sources:
+        raise _no_supported_source_error(tunarr_url)
+    return "plex", sources
+
+
+def _scan_tunarr_library(tunarr_url, server=None):
+    """One pass over every enabled movie and TV library of ONE server's Tunarr sources
+    (see _pick_sources). Builds both the by-title maps and the raw items the id index is
+    made from, so a library is fetched once. Also returns which server it read."""
+    server, sources = _pick_sources(tunarr_url, server)
 
     movie_map = {}
     movie_items = []      # every movie, one entry each — never merged by title
     # title-key -> {title, by_lib: {lib_id: {showId, programs}}}
-    # Collected across ALL Plex sources before picking the best copy per show.
+    # Collected across ALL of this server's sources before picking the best copy per show.
     tv_candidates = {}
     shows_by_uuid = {}    # every distinct show by its own Tunarr id — never merged by title
     # api() reports every failure as None, and treating that as "no programs"
@@ -371,10 +464,10 @@ def _scan_tunarr_library(tunarr_url):
                 key = title.lower().strip()
                 if key not in movie_map:
                     movie_map[key] = p
-            movie_items.append(_movie_item(p))
+            movie_items.append(_movie_item(p, server))
 
-    for source in plex_sources:
-        source_name = source.get("name", "Plex")
+    for source in sources:
+        source_name = source.get("name", SERVER_NAMES[server])
         libs = source.get("libraries", [])
         # A Plex server can expose MULTIPLE movie or shows libraries (e.g. 'TV Shows' AND
         # 'Cartoons'). Index every enabled one of each kind across all sources — picking only
@@ -409,10 +502,11 @@ def _scan_tunarr_library(tunarr_url):
 
                     item = shows_by_uuid.get(show_id)
                     if item is None:
-                        item = shows_by_uuid[show_id] = _show_item(show, show_id)
+                        item = shows_by_uuid[show_id] = _show_item(show, show_id, server)
                     item["programs"].append(p)
 
-    return movie_map, movie_items, tv_candidates, list(shows_by_uuid.values()), failed_libs, attempted_libs
+    return (movie_map, movie_items, tv_candidates, list(shows_by_uuid.values()), failed_libs,
+            attempted_libs, server)
 
 
 def _check_failed_libs(failed_libs, attempted_libs):
@@ -448,17 +542,21 @@ class LibraryIndex(tuple):
     """(movie_map, show_map) — exactly what build_library_index has always returned, so
     `movie_map, show_map = build_library_index(url)` keeps working everywhere — with the
     id index from the same scan riding along as `.id_index`. Read it through
-    library_id_index(), which also copes with a plain 2-tuple (None = title-only)."""
+    library_id_index(), which also copes with a plain 2-tuple (None = title-only).
 
-    def __new__(cls, movie_map, show_map, id_index=None):
+    `.server` is the media server ("plex" / "jellyfin") every copy in this index came
+    from — an index never mixes servers. Read it through library_server()."""
+
+    def __new__(cls, movie_map, show_map, id_index=None, server=None):
         obj = super().__new__(cls, (movie_map, show_map))
         obj.id_index = id_index
+        obj.server = server
         return obj
 
     def __reduce__(self):
         # tuple's default reduce calls __new__ with only the tuple, which lacks show_map —
-        # so pickle, copy.copy and deepcopy all failed. Rebuild from all three parts.
-        return (type(self), (self[0], self[1], self.id_index))
+        # so pickle, copy.copy and deepcopy all failed. Rebuild from all the parts.
+        return (type(self), (self[0], self[1], self.id_index, self.server))
 
 
 def library_id_index(library_index):
@@ -467,19 +565,30 @@ def library_id_index(library_index):
     return getattr(library_index, "id_index", None)
 
 
-def build_library_index(tunarr_url):
-    movie_map, movie_items, tv_candidates, show_items, failed_libs, attempted_libs = \
-        _scan_tunarr_library(tunarr_url)
+def library_server(library_index):
+    """Which media server ("plex" / "jellyfin") a build_library_index result's copies
+    all came from, or None when it doesn't say (a plain 2-tuple)."""
+    return getattr(library_index, "server", None)
+
+
+def build_library_index(tunarr_url, server=None):
+    """Index ONE media server's Tunarr libraries.
+
+    `server` ("plex" / "jellyfin"): only that server's copies — a channel never plays
+    another server's. Tunarr having no source for it raises, telling the person to add
+    it. None: strictly Plex, exactly as before Jellyfin support — see _pick_sources."""
+    movie_map, movie_items, tv_candidates, show_items, failed_libs, attempted_libs, server = \
+        _scan_tunarr_library(tunarr_url, server)
     _check_failed_libs(failed_libs, attempted_libs)
     print(f"  Indexed {len(movie_map)} movies")
     show_map = _collapse_show_map(tv_candidates)
     print(f"  Indexed {len(show_map)} TV shows")
-    return LibraryIndex(movie_map, show_map, _build_id_index(movie_items, show_items))
+    return LibraryIndex(movie_map, show_map, _build_id_index(movie_items, show_items), server)
 
 
-def build_library_index_with_ids(tunarr_url):
+def build_library_index_with_ids(tunarr_url, server=None):
     """build_library_index unpacked as (movie_map, show_map, id_index)."""
-    index = build_library_index(tunarr_url)
+    index = build_library_index(tunarr_url, server)
     return index[0], index[1], library_id_index(index)
 
 
@@ -585,11 +694,20 @@ def apply_healed(content, healed):
     return out
 
 
+def _id_priority_of(ids):
+    """The order a saved entry's ids are tried in. Only Jellyfin entries carry a
+    `jellyfin` or `imdb` id; anything else is tried exactly as before Jellyfin support."""
+    if ids.get("jellyfin") or (ids.get("imdb") and not ids.get("plex")):
+        return _JELLYFIN_ID_PRIORITY
+    return _ID_PRIORITY
+
+
 def resolve_by_ids(kind, ids, title, year, id_index):
     """Find the exact movie/show a saved channel entry means — without guessing.
 
     `kind` is "movie" or "show"; `ids` is the entry's saved numbers ({'tmdb': ..,
-    'plex': .., 'tunarr': ..}). Numbers are tried in priority order (TMDB, Plex, Tunarr).
+    'plex': .., 'tunarr': ..}). Numbers are tried in priority order (TMDB, Plex, Tunarr;
+    for a Jellyfin entry TMDB, IMDb, Jellyfin, Tunarr).
     If the first one stopped matching (a re-match changed it) but a spare still finds
     the item, that's a heal: the caller gets the item's current numbers to re-save.
     As a last resort the saved title + year may name exactly one item of that kind.
@@ -601,7 +719,7 @@ def resolve_by_ids(kind, ids, title, year, id_index):
       "missing"   nothing matched
     """
     by_id = id_index["by_id"].get(kind, {})
-    tried = [s for s in _ID_PRIORITY if ids.get(s)]
+    tried = [s for s in _id_priority_of(ids) if ids.get(s)]
     for n, source in enumerate(tried):
         item = by_id.get((source, str(ids[source])))
         if item is not None:
