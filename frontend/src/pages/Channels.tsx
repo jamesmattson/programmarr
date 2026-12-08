@@ -43,10 +43,12 @@ const isFranchiseRef = (c: any): c is FranchiseRef =>
 
 function FranchiseBuilder({
   initial,
+  server,
   onSave,
   onCancel,
 }: {
   initial: MatchRule | null;
+  server?: string; // the channel's server; absent = Plex
   onSave: (rule: MatchRule) => void;
   onCancel: () => void;
 }) {
@@ -60,7 +62,7 @@ function FranchiseBuilder({
     if (!value.trim()) return;
     setPreviewing(true);
     try {
-      const res = await api.previewRecipe(value.trim(), order, []); // full candidate list
+      const res = await api.previewRecipe(value.trim(), order, [], 'title_contains', server); // full candidate list
       setMatches(res.matches);
     } catch (e: any) {
       notifications.show({ title: 'Preview failed', message: e.message, color: 'red' });
@@ -312,7 +314,7 @@ function ChannelModal({
     const title = typed ? typed[2].trim() : text;
     setLooking(true);
     try {
-      const { matches } = await api.lookupLibrary(title, kind);
+      const { matches } = await api.lookupLibrary(title, kind, channel?.server);
       if (matches.length === 1) return pushRow(rowFromEntry(matches[0].entry));
       if (matches.length > 1) return setChoices({ text, matches });
       notifications.show({ color: 'yellow', message: `"${title}" isn't in your Tunarr library — added as typed.` });
@@ -547,6 +549,7 @@ function ChannelModal({
         ) : building ? (
           <FranchiseBuilder
             initial={matchRef}
+            server={channel?.server}
             onSave={(rule) => { setMatchRef(rule); setBuilding(false); }}
             onCancel={() => setBuilding(false)}
           />

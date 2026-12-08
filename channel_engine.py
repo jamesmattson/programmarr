@@ -678,6 +678,43 @@ def build_library_index_with_ids(tunarr_url, server=None):
     return index[0], index[1], library_id_index(index)
 
 
+def channel_server(channel):
+    """The media server a saved channel plays from: "plex" for a channel with no
+    `server` key (always — whatever else is set up), else its tag ("jellyfin"). An
+    unknown tag is returned as is, so building an index for it fails loudly instead of
+    quietly reading Plex."""
+    tag = channel.get("server") if isinstance(channel, dict) else None
+    return "plex" if tag in (None, "plex") else tag
+
+
+def servers_of(channels):
+    """The servers these channels play from, Plex first — one index each."""
+    found = {channel_server(ch) for ch in channels or []}
+    return sorted(found, key=lambda s: (SERVER_TYPES.index(s) if s in SERVER_TYPES else
+                                        len(SERVER_TYPES), str(s)))
+
+
+def build_index_for_server(tunarr_url, server, cfg=None):
+    """build_library_index for the channels of ONE server (see channel_server).
+
+    Plex makes exactly the call it always did (`build_library_index(tunarr_url)`), so a
+    Plex user's Tunarr calls and errors don't change. Any other server reads only its
+    own sources and raises when Tunarr has none — never falling back to Plex. With `cfg`
+    (the loaded config) a Jellyfin index also refuses when Jellyfin isn't set up in
+    Programmarr (server_not_set_up_error)."""
+    if server == "plex":
+        return build_library_index(tunarr_url)
+    if cfg is not None:
+        err = server_not_set_up_error(server, cfg)
+        if err is not None:
+            # Refuse before any library read (a full scan only to refuse would stall
+            # Tunarr). Asking for the sources first keeps the message true: no source in
+            # Tunarr raises "add it to Tunarr"; otherwise it's the not-set-up error.
+            _pick_sources(tunarr_url, server)
+            raise err
+    return build_library_index(tunarr_url, server)
+
+
 def find_by_title(title, id_index, kind=None):
     """Every distinct movie/show whose title is exactly `title` (case-insensitive) —
     for the Add box, which has to ask "which one?" when there is more than one.
@@ -1113,8 +1150,13 @@ def _resolve_collection_member(member, movie_map, show_map, id_index):
 
 def resolve_content(content_list, movie_map, show_map,
                     plex_url=None, plex_token=None, plex_sections=None, collection_cache=None,
-                    franchise_index=None, id_index=None, report=None):
+                    franchise_index=None, id_index=None, report=None, server=None):
     """Resolve a channel's content list into (resolved_items, missing).
+
+    `server` is the media server the channel plays from (channel_server); the maps and
+    `id_index` must come from that server's index. It only matters for collection refs:
+    collections are read from Plex, so on a Jellyfin channel they are skipped with a
+    warning (and reported missing) rather than matched into Jellyfin items.
 
     Each entry is one of:
     - A plain title string — matched against the Tunarr library index by exact title.
@@ -1202,6 +1244,12 @@ def resolve_content(content_list, movie_map, show_map,
             else:
                 _flag_ambiguous(entry[kind], kind)
                 expanded_titles.append((entry[kind], kind))  # resolved in order below
+        elif isinstance(entry, dict) and "collection" in entry and server not in (None, "plex"):
+            col_name = entry["collection"]
+            print(f"    WARNING: Collection '{col_name}' skipped — collections on "
+                  f"{SERVER_NAMES.get(server, server)} channels come in a later version")
+            _miss(f"[collection:{col_name}]",
+                  f"collections on {SERVER_NAMES.get(server, server)} channels come in a later version")
         elif isinstance(entry, dict) and "collection" in entry:
             col_name = entry["collection"]
             col_members = resolve_collection_members(plex_url, plex_token, col_name, plex_sections, collection_cache)

@@ -2642,14 +2642,22 @@ async def run_surgical_deploy():
                 # ── 0. Build Tunarr library index once for all updates ────────────
                 # Hoisted out of the per-channel closure so the index is fetched only once
                 # regardless of how many channels need updating (Fix 3 — efficiency).
-                if diff["update"]:
-                    library_index = await asyncio.to_thread(
-                        channel_engine.build_library_index, tunarr_url
-                    )
-                    movie_map_shared, show_map_shared = library_index
-                    id_index_shared = channel_engine.library_id_index(library_index)
-                else:
-                    movie_map_shared, show_map_shared, id_index_shared = {}, {}, None
+                # One index per server the updated channels play from (no `server` key =
+                # Plex, built with exactly the call it always was). A non-Plex server whose
+                # index fails has its channels reported and left untouched in Tunarr.
+                update_indexes, update_index_errors = {}, {}
+                for server in channel_engine.servers_of([it["desired"] for it in diff["update"]]):
+                    if server == "plex":
+                        update_indexes[server] = await asyncio.to_thread(
+                            channel_engine.build_library_index, tunarr_url
+                        )
+                        continue
+                    try:
+                        update_indexes[server] = await asyncio.to_thread(
+                            channel_engine.build_index_for_server, tunarr_url, server, cfg
+                        )
+                    except channel_engine.ChannelEngineError as e:
+                        update_index_errors[server] = e
 
                 franchise_index_shared = channel_engine.load_franchise_index(DATA_DIR)
 
@@ -2662,19 +2670,28 @@ async def run_surgical_deploy():
                     # does NOT exist in Tunarr; using it would target a missing channel.
                     num = item["deployed"].get("number") or desired_ch.get("number")
                     name = desired_ch.get("name", "")
+                    server = channel_engine.channel_server(desired_ch)
+                    if server in update_index_errors:
+                        err = update_index_errors[server]
+                        errors.append(f"#{num} {name}: {err}")
+                        yield _emit(f"  ! Not updating #{num} {name}: {err}")
+                        continue
                     yield _emit(f"  Updating #{num} {name} in place…")
+                    library_index = update_indexes[server]
 
-                    def _do_update(ch=desired_ch, n=num, mv=movie_map_shared, sh=show_map_shared,
-                                   fi=franchise_index_shared, ix=id_index_shared):
+                    def _do_update(ch=desired_ch, n=num, mv=library_index[0], sh=library_index[1],
+                                   fi=franchise_index_shared,
+                                   ix=channel_engine.library_id_index(library_index), sv=server):
                         plex_sections, collection_cache = [], {}
-                        if any(isinstance(it, dict) and "collection" in it for it in ch.get("content", [])):
+                        if sv == "plex" and any(isinstance(it, dict) and "collection" in it
+                                                for it in ch.get("content", [])):
                             if plex_url and plex_token:
                                 plex_sections = channel_engine.get_plex_sections(plex_url, plex_token)
                         resolved, missing = channel_engine.resolve_content(
                             ch.get("content", []), mv, sh,
                             plex_url=plex_url, plex_token=plex_token,
                             plex_sections=plex_sections, collection_cache=collection_cache,
-                            franchise_index=fi, id_index=ix,
+                            franchise_index=fi, id_index=ix, server=sv,
                         )
                         if not resolved:
                             raise channel_engine.ChannelEngineError(
