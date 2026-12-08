@@ -323,7 +323,15 @@ async def library_lookup(title: str, kind: str = "", refresh: bool = False, serv
     if kind not in ("", "movie", "show"):
         raise HTTPException(400, "kind must be 'movie' or 'show'")
     server = _lookup_server_or_400(server)
-    tunarr_url = _tunarr_url_or_400(_load_config())
+    cfg = _load_config()
+    if server is not None:
+        # A server that isn't set up: the same 400 as the pipeline routes, before any
+        # Tunarr read. (Plex requests are unchanged.)
+        try:
+            channel_engine.run_server(cfg, server)
+        except channel_engine.ChannelEngineError as e:
+            raise HTTPException(400, str(e))
+    tunarr_url = _tunarr_url_or_400(cfg)
     try:
         if server is None:
             library_index = await asyncio.to_thread(library_cache.get, tunarr_url, refresh)

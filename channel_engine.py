@@ -694,6 +694,195 @@ def servers_of(channels):
                                         len(SERVER_TYPES), str(s)))
 
 
+# ── A run for one server keeps the other server's channels ─────────────────────────
+# Shared by the CLI scripts (programmarr.py, generate_no_ai.py,
+# generate_from_collections.py): whatever they write or deploy for `server`, every
+# channel of another server stays in channels.json, keeps its number and is protected
+# in Tunarr. For a Plex-only channels.json there is nothing to keep, so nothing changes.
+
+def parse_channel_text(raw):
+    """Parse channel definitions in every form the CLI accepts. Pure; returns
+    (form, value, bad_lines):
+
+      ("json", parsed, [])        — the text is JSON (an object, a bare array, …)
+      ("jsonl", channels, bad)    — one channel object per line; only lines starting
+                                    with "{" count, and only objects with a "number"
+                                    are channels; `bad` lists the 1-based lines skipped
+      (None, [], bad)             — neither form yields a channel
+    """
+    try:
+        return "json", json.loads(raw), []
+    except ValueError:
+        pass
+    channels, bad_lines = [], []
+    for i, line in enumerate(raw.splitlines(), 1):
+        line = line.strip()
+        if not line or not line.startswith("{"):
+            continue
+        try:
+            obj = json.loads(line)
+        except ValueError:
+            bad_lines.append(i)
+            continue
+        if isinstance(obj, dict) and "number" in obj:
+            channels.append(obj)
+        else:
+            bad_lines.append(i)
+    return ("jsonl" if channels else None), channels, bad_lines
+
+
+def read_channel_record(path):
+    """The channels saved in the channels.json at `path`, read without changing the file:
+    [] when there is no file (or it is blank). Any form parse_channel_text accepts counts
+    — a channels object, a bare array, or JSONL (one channel per line).
+
+    A file none of those forms can parse raises ChannelEngineError instead of reading as
+    empty: a run must know which of the other server's channels to keep."""
+    if not os.path.exists(path):
+        return []
+    unreadable = (f"{os.path.basename(path)} can't be read ({{why}}). Fix it or remove it, "
+                  f"then run again: Programmarr must know which of your other media "
+                  f"server's channels to keep.")
+    try:
+        with open(path, encoding="utf-8") as f:
+            raw = f.read()
+    except (OSError, ValueError) as e:
+        raise ChannelEngineError(unreadable.format(why=e))
+    if not raw.strip():
+        return []
+    form, value, _bad = parse_channel_text(raw)
+    if form is None:
+        raise ChannelEngineError(unreadable.format(why="not JSON, and no channel lines"))
+    if form == "json" and isinstance(value, dict):
+        # One line of JSONL is also a JSON object: a lone channel, not an empty record.
+        value = value["channels"] if "channels" in value else (
+            [value] if "number" in value else [])
+    if not isinstance(value, list):
+        return []
+    return [ch for ch in value if isinstance(ch, dict)]
+
+
+def channels_to_keep(channels, server):
+    """The channels a run for `server` must leave alone: those of any other server."""
+    return [ch for ch in channels or [] if channel_server(ch) != server]
+
+
+def numbers_in_use(channels):
+    """The int channel numbers `channels` hold."""
+    used = set()
+    for ch in channels or []:
+        num = ch.get("number") if isinstance(ch, dict) else None
+        if isinstance(num, int):
+            used.add(num)
+    return used
+
+
+def renumber_clear_of(channels, taken):
+    """Move each channel whose number is in `taken` to the lowest number above it that
+    neither `taken` nor any of `channels` uses, in place. Returns [(old, new), ...] for
+    the channels moved; nothing moves when nothing collides."""
+    taken = set(taken)
+    occupied = taken | numbers_in_use(channels)
+    moved = []
+    for ch in channels:
+        num = ch.get("number")
+        if not (isinstance(num, int) and num in taken):
+            continue
+        new = num + 1
+        while new in occupied:
+            new += 1
+        ch["number"] = new
+        occupied.add(new)
+        moved.append((num, new))
+    return moved
+
+
+# The kept-channels sidecar. The CLI's AI path has the user save LLM output over
+# channels.json; for that window the other server's channels are written to
+# channels.kept.json next to it (gitignored via channels*.json), so a failed import or a
+# Ctrl+C can't lose them. Every keep decision reads it until channels.json holds those
+# channels again. Only a run that has channels to keep ever writes one.
+
+KEPT_SIDECAR = "channels.kept.json"
+
+
+def kept_sidecar_path(record_path):
+    return os.path.join(os.path.dirname(record_path) or ".", KEPT_SIDECAR)
+
+
+def kept_with_sidecar(record, sidecar, server):
+    """Pure: the channels a run for `server` keeps — the record's other-server channels,
+    plus the sidecar's other-server channels on numbers none of those already holds."""
+    kept = channels_to_keep(record, server)
+    held = numbers_in_use(kept)
+    for ch in channels_to_keep(sidecar, server):
+        num = ch.get("number")
+        if num not in held:
+            kept.append(ch)
+            held.add(num)
+    return kept
+
+
+def _parked_key(ch):
+    return ch.get("number"), channel_server(ch)
+
+
+def merge_parked(parked, kept):
+    """Pure: the sidecar after parking `kept` on top of what it already holds. Nothing
+    already parked is dropped — whatever server it belongs to — only replaced by the
+    entry of `kept` with the same number and server."""
+    fresh = {_parked_key(ch) for ch in kept}
+    merged = [ch for ch in parked or [] if _parked_key(ch) not in fresh] + list(kept)
+    return sorted(merged, key=lambda c: (c.get("number") or 0, channel_server(c)))
+
+
+def sidecar_leftover(sidecar, record, server, rebuilt=True):
+    """Pure: what the sidecar must still hold after a run for `server` wrote `record`.
+
+    Another server's entry goes once `record` holds that server's channel on its number
+    (it is back, or the record's own channel there wins, as in kept_with_sidecar).
+    `server`'s own entries go when the run `rebuilt` all of `server`'s channels (an AI
+    import, generate_no_ai, a full wipe: they are superseded); after a partial write
+    (collections, a web Add/Edit deploy) only one `record` holds unchanged goes — a new
+    channel that took its number doesn't make it vanish."""
+    present = {_parked_key(ch) for ch in record or []}
+    record = list(record or [])
+
+    def settled(ch):
+        if channel_server(ch) != server:
+            return _parked_key(ch) in present
+        return rebuilt or ch in record
+    return [ch for ch in sidecar or [] if not settled(ch)]
+
+
+def read_kept_sidecar(record_path):
+    """The sidecar's channels ([] when there is none); unreadable raises, as for the record."""
+    return read_channel_record(kept_sidecar_path(record_path))
+
+
+def write_kept_sidecar(record_path, channels):
+    with open(kept_sidecar_path(record_path), "w", encoding="utf-8") as f:
+        json.dump({"channels": channels}, f, indent=2, ensure_ascii=False)
+
+
+def park_kept_channels(record_path, kept):
+    """Park `kept` in the sidecar, merged into what it already holds (merge_parked)."""
+    write_kept_sidecar(record_path, merge_parked(read_kept_sidecar(record_path), kept))
+
+
+def settle_kept_sidecar(record_path, record, server, rebuilt=True):
+    """After a run for `server` wrote `record` to `record_path`: shrink the sidecar to
+    sidecar_leftover, deleting it when nothing is left. No sidecar: nothing happens."""
+    path = kept_sidecar_path(record_path)
+    if not os.path.exists(path):
+        return
+    leftover = sidecar_leftover(read_channel_record(path), record, server, rebuilt)
+    if leftover:
+        write_kept_sidecar(record_path, leftover)
+    else:
+        os.remove(path)
+
+
 def build_index_for_server(tunarr_url, server, cfg=None):
     """build_library_index for the channels of ONE server (see channel_server).
 

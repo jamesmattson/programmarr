@@ -323,19 +323,47 @@ def _partition_channels(channels: list[dict], server: str) -> tuple[list[dict], 
 
 
 def _channel_numbers(channels: list[dict]) -> set[int]:
-    taken: set[int] = set()
-    for ch in channels:
-        num = ch.get("number") if isinstance(ch, dict) else None
-        if isinstance(num, int):
-            taken.add(num)
-    return taken
+    return channel_engine.numbers_in_use(channels)   # shared with the CLI scripts
+
+
+def _parked_channels(strict: bool = True) -> list[dict]:
+    """The channels a CLI AI import parked in channels.kept.json while the LLM output
+    replaced channels.json ([] when there is none — always, in Docker or Plex-only).
+    Unreadable is a 409 when `strict`, as for channels.json."""
+    try:
+        return channel_engine.read_kept_sidecar(str(DATA_DIR / "channels.json"))
+    except channel_engine.ChannelEngineError as e:
+        if strict:
+            raise HTTPException(409, str(e))
+        return []
+
+
+def _kept_elsewhere(server: str, strict: bool = True,
+                    record: Optional[list[dict]] = None) -> list[dict]:
+    """The channels a run for `server` keeps: channels.json's (`record`, read when not
+    given) of another server, plus any of another server parked in the sidecar
+    (channel_engine.kept_with_sidecar). No sidecar: exactly _partition_channels' others."""
+    if record is None:
+        record = _deployed_channels(strict)
+    return channel_engine.kept_with_sidecar(record, _parked_channels(strict), server)
+
+
+def _settle_parked(record: list[dict], server: str, rebuilt: bool) -> None:
+    """After channels.json was written for `server`: drop what the sidecar no longer has
+    to hold (channel_engine.settle_kept_sidecar). No sidecar: nothing happens. Never
+    fails the deploy that already succeeded."""
+    try:
+        channel_engine.settle_kept_sidecar(str(DATA_DIR / "channels.json"), record, server,
+                                           rebuilt=rebuilt)
+    except (OSError, channel_engine.ChannelEngineError):
+        pass
 
 
 def _numbers_held_elsewhere(server: str, strict: bool = True) -> set[int]:
-    """Numbers of the deployed channels another server than `server` holds: a run for
-    `server` never deletes them and never hands their numbers to a new channel. Empty
-    for a Plex-only channels.json, so a Plex run is unchanged."""
-    return _channel_numbers(_partition_channels(_deployed_channels(strict), server)[1])
+    """Numbers of the deployed channels another server than `server` holds (parked ones
+    included): a run for `server` never deletes them and never hands their numbers to a
+    new channel. Empty for a Plex-only channels.json, so a Plex run is unchanged."""
+    return _channel_numbers(_kept_elsewhere(server, strict))
 
 
 def _refuse_mixed_draft(draft: dict) -> None:
@@ -2378,7 +2406,8 @@ async def run_probe(from_channel: Optional[str] = Query(None), protected: str = 
             draft = None
         if isinstance(draft, dict):
             _refuse_mixed_draft(draft)
-            other_numbers = _channel_numbers(_partition_channels(deployed, _draft_server(draft))[1])
+            other_numbers = _channel_numbers(
+                _kept_elsewhere(_draft_server(draft), record=deployed))
     if from_channel:
         args += ["--from", from_channel]
     if other_numbers:
@@ -2439,7 +2468,7 @@ def _reconcile_channels_json(protected_numbers: list[int]) -> None:
     # Read the record once. If it can't be read this raises before channels.json is
     # written, so the other server's channels are never dropped by a failed re-read.
     existing = _deployed_channels()
-    others = _partition_channels(existing, server)[1]
+    others = _kept_elsewhere(server, record=existing)
 
     if protected_numbers or others:
         protected = set(protected_numbers)
@@ -2455,6 +2484,9 @@ def _reconcile_channels_json(protected_numbers: list[int]) -> None:
 
     with open(canon_path, "w", encoding="utf-8") as f:
         json.dump(out, f, indent=2, ensure_ascii=False)
+    # The parked channels are in channels.json again. A full wipe (nothing protected)
+    # rebuilt this server's channels, so its own parked ones are gone from Tunarr too.
+    _settle_parked(out.get("channels", []), server, rebuilt=not protected_numbers)
 
     # Persist managed_names so surgical-deploy knows which channels the planner owns.
     deployed_names = [(c.get("name") or "").strip() for c in deployed_channels if c.get("name")]
@@ -2630,7 +2662,9 @@ def _load_deploy_inputs() -> tuple[list, list, set, list, str]:
     desired: list[dict] = draft_data.get("channels", [])
     server = _draft_server(draft_data)
 
-    deployed, others = _partition_channels(_deployed_channels(), server)
+    record = _deployed_channels()
+    deployed = _partition_channels(record, server)[0]
+    others = _kept_elsewhere(server, record=record)
 
     planner_state = _read_planner_state(server)
     prior_managed: set[str] = {
@@ -2945,6 +2979,9 @@ async def run_surgical_deploy():
                 }
                 with open(canon_path, "w", encoding="utf-8") as f:
                     json.dump(out_data, f, indent=2, ensure_ascii=False)
+                # Parked channels carried through are in channels.json again. Add/Edit
+                # isn't a full rebuild: this server's own parked channels stay parked.
+                _settle_parked(new_managed, run_srv, rebuilt=False)
 
                 # Persist managed_names so future surgical deploys know which channels
                 # were planner-built (provenance for delete safety).

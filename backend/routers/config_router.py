@@ -222,6 +222,13 @@ def _server_status(config: dict) -> dict:
                 kept.append(ch["number"])
     except (OSError, ValueError):
         kept = []
+    # Plus channels a CLI AI import parked in the sidecar (none in Docker / Plex-only).
+    try:
+        parked = channel_engine.read_kept_sidecar(str(DATA_DIR / "channels.json"))
+    except channel_engine.ChannelEngineError:
+        parked = []
+    kept += sorted(channel_engine.numbers_in_use(channel_engine.channels_to_keep(parked, run))
+                   - set(kept))
     return {"servers": channel_engine.configured_servers(config), "run_server": run,
             "kept_channel_numbers": sorted(kept)}
 

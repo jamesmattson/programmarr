@@ -22,6 +22,8 @@ import sys
 import urllib.error
 import urllib.request
 
+import channel_engine
+
 CONFIG_FILE = "config.json"
 DEFAULT_CHANNELS_FILE = "channels.json"
 DEFAULT_BASE = 80
@@ -121,13 +123,34 @@ def main():
     except FileNotFoundError:
         print(f"ERROR: {args.json} not found.")
         sys.exit(1)
+    except ValueError as e:
+        print(f"ERROR: {args.json} can't be read ({e}). Fix it or remove it, then run again.")
+        sys.exit(1)
 
     existing = data.get("channels", [])
-    kept = [ch for ch in existing if ch.get("number", 0) < args.base]
-    replaced = [ch for ch in existing if ch.get("number", 0) >= args.base]
+    # Other-server channels the CLI's AI path parked in the kept-channels sidecar count
+    # as in the file (channel_engine.kept_with_sidecar). No sidecar: nothing changes.
+    try:
+        sidecar = channel_engine.read_kept_sidecar(args.json)
+    except channel_engine.ChannelEngineError as e:
+        print(f"ERROR: {e}")
+        sys.exit(1)
+    if sidecar:
+        in_file = channel_engine.channels_to_keep(existing, "plex")
+        existing = existing + channel_engine.kept_with_sidecar(existing, sidecar, "plex")[len(in_file):]
+    # Collection channels are Plex channels. Another server's channels are never this
+    # script's to replace: they are kept whatever their number, and new collection
+    # channels are numbered around them. (A Plex-only file has none.)
+    def is_other(ch):
+        return channel_engine.channel_server(ch) != "plex"
+    below = [ch for ch in existing if ch.get("number", 0) < args.base]
+    kept = [ch for ch in existing if ch.get("number", 0) < args.base or is_other(ch)]
+    replaced = [ch for ch in existing if ch.get("number", 0) >= args.base and not is_other(ch)]
+    others_above = [ch for ch in existing if ch.get("number", 0) >= args.base and is_other(ch)]
+    taken = channel_engine.numbers_in_use([ch for ch in existing if is_other(ch)])
 
-    # Names of kept channels for --condense matching
-    kept_names = {ch.get("name", "").lower().strip() for ch in kept}
+    # Names of the channels below --base for --condense matching
+    kept_names = {ch.get("name", "").lower().strip() for ch in below}
 
     # ── Fetch collections ──────────────────────────────────────────────────────
     print("Fetching Plex collections...")
@@ -153,6 +176,9 @@ def main():
             skipped_condense.append(col)
             continue
 
+        while channel_num in taken:
+            channel_num += 1
+
         new_channels.append({
             "number": channel_num,
             "name": name,
@@ -165,7 +191,10 @@ def main():
     if not args.apply:
         print("DRY RUN — pass --apply to write to channels.json\n")
 
-    print(f"Keeping {len(kept)} channels below #{args.base}")
+    print(f"Keeping {len(below)} channels below #{args.base}")
+    if others_above:
+        print(f"Keeping {len(others_above)} channel(s) of your other media server at "
+              f"#{args.base}+ (numbered around)")
     if replaced:
         print(f"Replacing {len(replaced)} existing collection channels (#{args.base}+)")
     print()
@@ -196,6 +225,8 @@ def main():
     data["channels"] = kept + new_channels
     with open(args.json, "w", encoding="utf-8") as f:
         json.dump(data, f, indent=2, ensure_ascii=False)
+    # Collections rebuild only the collection block: other parked Plex channels stay.
+    channel_engine.settle_kept_sidecar(args.json, data["channels"], "plex", rebuilt=False)
 
     print(f"\nWrote {len(data['channels'])} channels to {args.json}")
     print(f"  {len(kept)} kept + {len(new_channels)} collection channels "

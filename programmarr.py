@@ -30,12 +30,17 @@ def server_args():
     return ["--server", SERVER] if SERVER else []
 
 
+def session_server():
+    """The server this run is for: --server, else the server the export read
+    (export_summary.json), else Plex."""
+    return SERVER or channel_engine.export_server(SCRIPT_DIR) or "plex"
+
+
 def tag_for_run(channels):
-    """Tag channels the LLM wrote for the server this run is for: --server, else the
-    server the export read (export_summary.json), else Plex. Jellyfin channels get
-    "server": "jellyfin"; Plex channels carry no tag. True if anything changed."""
-    server = SERVER or channel_engine.export_server(SCRIPT_DIR) or "plex"
-    return channel_engine.tag_channels(channels, server)
+    """Tag channels the LLM wrote for the server this run is for (session_server).
+    Jellyfin channels get "server": "jellyfin"; Plex channels carry no tag. True if
+    anything changed."""
+    return channel_engine.tag_channels(channels, session_server())
 
 
 def run(cmd):
@@ -152,6 +157,106 @@ def load_channels_json():
         return None
 
 
+# ── The other server's channels ───────────────────────────────────────────────
+# A run is for one server. Every channel of another server in channels.json is kept:
+# it stays in the file with its number, and create.py protects it in Tunarr. With a
+# Plex-only channels.json there is nothing to keep and every step is unchanged.
+
+# Temp file of this run's channels for create.py; removed after the deploy. Its name
+# matches .gitignore's channels*.json, so a leftover copy is never committed.
+CLI_DEPLOY_FILE = "channels.cli_deploy.json"
+
+
+def _record_path():
+    return os.path.join(SCRIPT_DIR, "channels.json")
+
+
+def read_saved_channels():
+    """channels.json's channels ([] if there is none), or None after printing why when
+    it (or the kept-channels sidecar) can't be read — the run stops before anything
+    changes."""
+    try:
+        saved = channel_engine.read_channel_record(_record_path())
+        channel_engine.read_kept_sidecar(_record_path())
+        return saved
+    except channel_engine.ChannelEngineError as e:
+        error(str(e))
+        return None
+
+
+def kept_for(server, quiet=False):
+    """The channels a run for `server` keeps: channels.json's other-server channels plus
+    any parked in the kept-channels sidecar (channel_engine.kept_with_sidecar). None
+    (after printing why, unless `quiet`) when either file can't be read."""
+    try:
+        return channel_engine.kept_with_sidecar(
+            channel_engine.read_channel_record(_record_path()),
+            channel_engine.read_kept_sidecar(_record_path()), server)
+    except channel_engine.ChannelEngineError as e:
+        if not quiet:
+            error(str(e))
+        return None
+
+
+def server_label(channels):
+    return " / ".join(channel_engine.SERVER_NAMES.get(s, s)
+                      for s in channel_engine.servers_of(channels))
+
+
+def _without_tag(ch):
+    return {k: v for k, v in ch.items() if k != "server"}
+
+
+def restore_kept_channels(kept):
+    """Put the other server's channels back into channels.json after the LLM output was
+    saved over it: LLM channels on a kept number move to the next free number. A kept
+    channel that is still in the file (it wasn't fully replaced) is not doubled."""
+    path = os.path.join(SCRIPT_DIR, "channels.json")
+    with open(path, encoding="utf-8") as f:
+        data = json.load(f)
+    kept_bodies = [_without_tag(ch) for ch in kept]
+    own = [ch for ch in data["channels"] if _without_tag(ch) not in kept_bodies]
+    moved = channel_engine.renumber_clear_of(own, channel_engine.numbers_in_use(kept))
+    data["channels"] = sorted(own + kept, key=lambda c: c.get("number") or 0)
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=2)
+    # channels.json holds them again: the sidecar parked for this import goes.
+    channel_engine.settle_kept_sidecar(path, data["channels"], session_server())
+    success(f"Kept {len(kept)} {server_label(kept)} channel(s) in channels.json.")
+    for old, new in moved:
+        warn(f"Channel #{old} moved to #{new} (#{old} belongs to a kept channel).")
+
+
+def keep_args_for(server):
+    """Extra create.py args so a deploy for `server` keeps every other server's channel:
+    deploy only this server's channels (from a temp file) and --protect the others'
+    numbers. [] when there is nothing to keep; None (after printing why) when
+    channels.json or the sidecar can't be read, or one of this run's channels sits on a
+    number a kept channel holds (create.py would then put two channels there)."""
+    kept = kept_for(server)
+    if kept is None:
+        return None
+    if not kept:
+        return []
+    saved = channel_engine.read_channel_record(_record_path())
+    own = [ch for ch in saved if channel_engine.channel_server(ch) == server]
+    held = channel_engine.numbers_in_use(kept)
+    clash = [ch for ch in own if ch.get("number") in held]
+    if clash:
+        listed = ", ".join(f"#{ch.get('number')} {ch.get('name', '')}".strip() for ch in clash)
+        error(f"These channels are on numbers your {server_label(kept)} channels keep: "
+              f"{listed}. Give them other numbers in channels.json, then deploy again.")
+        return None
+    with open(_record_path(), encoding="utf-8") as f:
+        form, data, _bad = channel_engine.parse_channel_text(f.read())
+    out = ({**data, "channels": own} if form == "json" and isinstance(data, dict)
+           else {"channels": own, "orphaned": [], "suggested_channels": []})
+    with open(os.path.join(SCRIPT_DIR, CLI_DEPLOY_FILE), "w", encoding="utf-8") as f:
+        json.dump(out, f, indent=2, ensure_ascii=False)
+    nums = ",".join(str(n) for n in sorted(channel_engine.numbers_in_use(kept)))
+    return ["--json", CLI_DEPLOY_FILE, "--protect", nums]
+
+
 def validate_and_fix_channels_json(path):
     """Ensure channels.json is usable. Handles JSON dict, bare array, and JSONL."""
     try:
@@ -161,9 +266,10 @@ def validate_and_fix_channels_json(path):
         error(f"Could not read channels.json: {e}")
         return False
 
-    # Try standard JSON first (dict or bare array)
-    try:
-        data = json.loads(raw)
+    # Standard JSON first (dict or bare array), else JSONL — channel_engine.parse_channel_text
+    form, parsed, bad_lines = channel_engine.parse_channel_text(raw)
+    if form == "json":
+        data = parsed
         if isinstance(data, dict) and "channels" in data:
             if isinstance(data["channels"], list) and tag_for_run(data["channels"]):
                 with open(path, "w", encoding="utf-8") as f:
@@ -180,24 +286,9 @@ def validate_and_fix_channels_json(path):
             return True
         error('channels.json must have a "channels" key. Fix it and try again.')
         return False
-    except json.JSONDecodeError:
-        pass
 
-    # Try JSONL — one channel object per line
-    channels = []
-    bad_lines = []
-    for i, line in enumerate(raw.splitlines(), 1):
-        line = line.strip()
-        if not line or not line.startswith("{"):
-            continue
-        try:
-            obj = json.loads(line)
-            if isinstance(obj, dict) and "number" in obj:
-                channels.append(obj)
-            else:
-                bad_lines.append(i)
-        except json.JSONDecodeError:
-            bad_lines.append(i)
+    # JSONL — one channel object per line
+    channels = parsed
 
     if bad_lines:
         warn(f"Skipped {len(bad_lines)} malformed line(s): {bad_lines}")
@@ -215,19 +306,27 @@ def validate_and_fix_channels_json(path):
     return True
 
 
-def confirm_deploy_scope():
+def confirm_deploy_scope(server=None):
     """Check Tunarr for existing channels and let the user choose deploy scope.
-    Returns extra_args to pass to probe_and_deploy ([] for full wipe, ['--from', N] for partial)."""
+    Returns extra_args to pass to probe_and_deploy ([] for full wipe, ['--from', N] for partial).
+    With `server`, says which other server's channels either choice keeps (if any)."""
     existing = fetch_tunarr_channels()
 
     if not existing:
         return []
+
+    kept = []
+    if server is not None:
+        kept = kept_for(server, quiet=True) or []   # unreadable: probe_and_deploy says why
 
     nums = sorted(ch.get("number", 0) for ch in existing)
     count = len(nums)
     print(f"\n{YELLOW}[!] Tunarr currently has {count} channel(s) (#{nums[0]}–#{nums[-1]}).{RESET}")
     print(f"\n  1) Wipe all and deploy fresh  {DIM}(full rebuild — recommended when channels.json changed significantly){RESET}")
     print(f"  2) Preserve channels below a number  {DIM}(keep lower channels and their custom images){RESET}")
+    if kept:
+        print(f"  {DIM}Either way, your {len(kept)} {server_label(kept)} channel(s) are kept "
+              f"— this run only wipes {channel_engine.SERVER_NAMES.get(server, server)} channels.{RESET}")
 
     choice = input("\nChoice [1]: ").strip() or "1"
 
@@ -238,9 +337,24 @@ def confirm_deploy_scope():
     return []
 
 
-def probe_and_deploy(extra_args=None):
-    """Run probe, print output, ask confirmation, deploy if yes. Returns True on success."""
-    extra = extra_args or []
+def probe_and_deploy(extra_args=None, server=None):
+    """Run probe, print output, ask confirmation, deploy if yes. Returns True on success.
+    With `server`, the other server's channels are kept (keep_args_for)."""
+    extra = list(extra_args or [])
+    if server is not None:
+        keep = keep_args_for(server)
+        if keep is None:
+            return False
+        extra += keep
+    try:
+        return _probe_and_deploy(extra)
+    finally:
+        temp = os.path.join(SCRIPT_DIR, CLI_DEPLOY_FILE)
+        if os.path.exists(temp):
+            os.remove(temp)
+
+
+def _probe_and_deploy(extra):
     step("Running probe (dry run)...")
     result = run(["create.py", "--probe"] + extra)
     if result.returncode != 0:
@@ -266,8 +380,13 @@ def is_collection_channel(ch):
     return any(isinstance(item, dict) and "collection" in item for item in ch.get("content", []))
 
 
-def offer_collections_pipeline():
-    """Offer to append Plex collections to channels.json inside the AI/No-AI pipeline."""
+def offer_collections_pipeline(server=None):
+    """Offer to append Plex collections to channels.json inside the AI/No-AI pipeline.
+    Collection channels are Plex channels, so a run for another server doesn't offer it."""
+    if server not in (None, "plex"):
+        print(f"\n{DIM}Plex collections can't be added to a "
+              f"{channel_engine.SERVER_NAMES.get(server, server)} run — skipping.{RESET}")
+        return
     data = load_channels_json()
     max_ch = 0
     channel_count = 0
@@ -369,11 +488,23 @@ def generate_prompt():
 def workflow_ai():
     header("AI Path")
 
+    saved = read_saved_channels()
+    if saved is None:
+        return
+
     step("Exporting Plex library...")
     result = run(["export.py"] + server_args())
     if result.returncode != 0:
         error("Export failed.")
         return
+    server = session_server()
+    # The LLM output is saved over channels.json: park the other server's channels in
+    # the sidecar until they are back in it, so a failed import or Ctrl+C can't lose them.
+    kept = kept_for(server)
+    if kept is None:
+        return
+    if kept:
+        channel_engine.park_kept_channels(_record_path(), kept)
 
     print()
     generated_path = generate_prompt()
@@ -410,17 +541,22 @@ def workflow_ai():
 
     if not validate_and_fix_channels_json(channels_path):
         return
+    if kept:
+        restore_kept_channels(kept)
 
-    offer_collections_pipeline()
+    offer_collections_pipeline(server)
 
-    scope = confirm_deploy_scope()
-    if probe_and_deploy(extra_args=scope):
+    scope = confirm_deploy_scope(server)
+    if probe_and_deploy(extra_args=scope, server=server):
         offer_images_pipeline()
         offer_plex_sync()
 
 
 def workflow_no_ai():
     header("No-AI Path")
+
+    if read_saved_channels() is None:
+        return
 
     step("Exporting Plex library...")
     result = run(["export.py"] + server_args())
@@ -433,11 +569,12 @@ def workflow_no_ai():
     if result.returncode != 0:
         error("Generation failed.")
         return
+    server = session_server()
 
-    offer_collections_pipeline()
+    offer_collections_pipeline(server)
 
-    scope = confirm_deploy_scope()
-    if probe_and_deploy(extra_args=scope):
+    scope = confirm_deploy_scope(server)
+    if probe_and_deploy(extra_args=scope, server=server):
         offer_images_pipeline()
         offer_plex_sync()
 
@@ -478,7 +615,8 @@ def workflow_collections():
         error("Collection generation failed.")
         return
 
-    if probe_and_deploy(extra_args=["--from", base]):
+    # Collection channels are Plex channels: this is a Plex run, whatever --server says.
+    if probe_and_deploy(extra_args=["--from", base], server="plex"):
         offer_images_pipeline()
         offer_plex_sync()
 

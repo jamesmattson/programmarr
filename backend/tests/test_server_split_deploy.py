@@ -540,3 +540,137 @@ def test_config_status_survives_an_unreadable_channels_json(env, monkeypatch):
     _corrupt_record(env)
     s = _status(env, monkeypatch)
     assert s["servers"] == ["plex", "jellyfin"] and s["kept_channel_numbers"] == []
+
+
+# ── channels parked by an aborted CLI AI import (channels.kept.json) ──────────────
+# Outside Docker the web app and the CLI share channels.json: channels a CLI paste
+# parked in the sidecar are kept and protected exactly like those in channels.json.
+
+SIDECAR = "channels.kept.json"
+
+
+def test_plex_nuke_protects_and_restores_parked_channels(env):
+    env.config(BOTH_CFG)
+    env.write("channels.json", _channels_file([_plex(1, "LLM leftover")]))
+    parked = [_jf(2, "Jelly A"), _jf(5, "Jelly B")]
+    env.write(SIDECAR, _channels_file(parked))
+
+    out = _nuke(env, _channels_file([_plex(1, "New A"), _plex(3, "New B")]))
+
+    assert '"returncode": 0' in out
+    deploy = [r for r in env.runs if r["tag"] == "deploy"][0]
+    assert deploy["args"] == ["--json", "deploy_temp.json", "--protect", "2,5"]
+    assert env.read("channels.json")["channels"] == [
+        _plex(1, "New A"), parked[0], _plex(3, "New B"), parked[1]]
+    assert env.read(SIDECAR) is None          # back in channels.json: settled
+
+
+def test_nuke_on_a_parked_number_is_refused(env):
+    env.config(BOTH_CFG)
+    env.write("channels.json", _channels_file([]))
+    env.write(SIDECAR, _channels_file([_jf(1, "Jelly")]))
+    with pytest.raises(HTTPException) as e:
+        _nuke(env, _channels_file([_plex(1, "New")]))
+    assert e.value.status_code == 400 and "#1" in e.value.detail
+    assert env.runs == [] and env.read(SIDECAR) is not None
+
+
+def test_full_nuke_supersedes_this_servers_own_parked_channels(env):
+    env.config(BOTH_CFG)
+    env.write("channels.json", _channels_file([_jf(4, "Jelly")]))
+    env.write(SIDECAR, _channels_file([_plex(7, "Parked Plex")]))
+    _nuke(env, _channels_file([_plex(1, "New")]))
+    assert env.read(SIDECAR) is None
+
+
+def test_nuke_keeping_channels_leaves_own_parked_channels_parked(env):
+    env.config(BOTH_CFG)
+    env.write("channels.json", _channels_file([_plex(1, "Keep")]))
+    env.write(SIDECAR, _channels_file([_plex(7, "Parked Plex"), _jf(4, "Jelly")]))
+    _nuke(env, _channels_file([_plex(2, "New")]), protected=[1])
+    assert env.read(SIDECAR)["channels"] == [_plex(7, "Parked Plex")]
+    assert [c["number"] for c in env.read("channels.json")["channels"]] == [1, 2, 4]
+
+
+def test_probe_preview_protects_parked_channels(env):
+    env.config(BOTH_CFG)
+    env.write("channels.json", _channels_file([_plex(1, "Plex")]))
+    env.write(SIDECAR, _channels_file([_jf(3, "Jelly")]))
+    env.write("channels.draft.json", _channels_file([_plex(1, "New")]))
+    env.drain(asyncio.run(env.pr.run_probe(from_channel=None, protected="")))
+    assert env.runs[-1]["args"] == ["--probe", "--json", "channels.draft.json", "--protect", "3"]
+
+
+def test_surgical_deploy_carries_parked_channels_through(env, tunarr):
+    env.config(BOTH_CFG)
+    fake = tunarr([PLEX, JELLY], channels=[{"id": "t1", "number": 1, "name": "Keep"}])
+    env.write("channels.json", _channels_file([_plex(1, "Keep")]))
+    parked_own = _plex(9, "Parked Plex")
+    env.write(SIDECAR, _channels_file([_jf(2, "Jelly"), parked_own]))
+    env.write("planner_state.json", {"managed_names": ["Keep"]})
+    env.write("channels.draft.json", _channels_file([_plex(1, "Keep"), _plex(3, "New")]))
+
+    out = env.drain(asyncio.run(env.pr.run_surgical_deploy()))
+
+    assert '"returncode": 0' in out
+    assert [c for c in fake.calls if c[0] == "DELETE"] == []
+    assert env.read("channels.json")["channels"] == [
+        _plex(1, "Keep"), _jf(2, "Jelly"), _plex(3, "New")]
+    # Add/Edit isn't a full rebuild: the Plex channel parked by a Jellyfin paste stays.
+    assert env.read(SIDECAR)["channels"] == [parked_own]
+
+
+def test_surgical_create_on_a_parked_number_is_refused(env, tunarr):
+    env.config(BOTH_CFG)
+    tunarr([PLEX, JELLY])
+    env.write("channels.json", _channels_file([]))
+    env.write(SIDECAR, _channels_file([_jf(2, "Jelly")]))
+    env.write("channels.draft.json", _channels_file([_plex(2, "New")]))
+    with pytest.raises(HTTPException) as e:
+        asyncio.run(env.pr.run_surgical_deploy())
+    assert e.value.status_code == 400 and "#2" in e.value.detail
+
+
+def test_deploy_preview_lists_parked_channels_as_kept(env):
+    env.config(BOTH_CFG)
+    env.write("channels.json", _channels_file([_plex(1, "P")]))
+    env.write(SIDECAR, _channels_file([_jf(6, "Parked Jelly")]))
+    env.write("channels.draft.json", _channels_file([_plex(1, "P")]))
+    prev = env.pr.deploy_preview(env.pr.DeployPreviewRequest(mode="edit"))
+    assert "Parked Jelly" in json.dumps(prev)
+
+
+def test_compose_numbering_skips_parked_numbers(env):
+    env.config(BOTH_CFG)
+    env.write("channels.json", _channels_file([]))
+    env.write(SIDECAR, _channels_file([_jf(1, "Jelly")]))
+    assert env.pr._numbers_held_elsewhere("plex", strict=False) == {1}
+
+
+@pytest.mark.parametrize("cfg", [BOTH_CFG, PLEX_ONLY_CFG], ids=["both", "plex_only"])
+def test_unreadable_sidecar_is_a_409_on_every_deploy_path(env, cfg, tunarr):
+    env.config(cfg)
+    tunarr([PLEX, JELLY])
+    env.write("channels.json", _channels_file([_plex(1, "P")]))
+    env.write("channels.draft.json", _channels_file([_plex(1, "New")]))
+    (env.data / SIDECAR).write_text("{not json", encoding="utf-8")
+    for call in (lambda: _nuke(env, _channels_file([_plex(1, "New")])),
+                 lambda: asyncio.run(env.pr.run_probe(from_channel=None, protected="")),
+                 lambda: env.pr.deploy_preview(env.pr.DeployPreviewRequest(mode="nuke")),
+                 lambda: env.pr.deploy_preview(env.pr.DeployPreviewRequest(mode="edit")),
+                 lambda: asyncio.run(env.pr.run_surgical_deploy())):
+        with pytest.raises(HTTPException) as e:
+            call()
+        assert e.value.status_code == 409 and SIDECAR in e.value.detail
+    assert env.runs == []
+    # Compose numbering, like for channels.json, doesn't stop on it.
+    assert env.pr._numbers_held_elsewhere("plex", strict=False) == set()
+
+
+def test_config_status_lists_parked_channels(env, monkeypatch):
+    env.config(BOTH_CFG)
+    env.write("channels.json", _channels_file([_plex(1, "P"), _jf(4, "J")]))
+    env.write(SIDECAR, _channels_file([_jf(2, "Parked"), _jf(4, "J old"), _plex(9, "Own")]))
+    assert _status(env, monkeypatch)["kept_channel_numbers"] == [2, 4]
+    (env.data / SIDECAR).write_text("{not json", encoding="utf-8")
+    assert _status(env, monkeypatch)["kept_channel_numbers"] == [4]

@@ -68,6 +68,13 @@ def preview_recipe(req: PreviewRequest):
         raise HTTPException(400, str(e))
 
     cfg = _load_config()
+    if server is not None:
+        # A server that isn't set up: the same 400 as the pipeline routes, before any
+        # Tunarr read. (Plex requests are unchanged.)
+        try:
+            channel_engine.run_server(cfg, server)
+        except channel_engine.ChannelEngineError as e:
+            raise HTTPException(400, str(e))
     tunarr_url = cfg.get("tunarr_url", "").rstrip("/")
     channel_engine.set_tunarr_auth_from_config(cfg)
     if not tunarr_url:

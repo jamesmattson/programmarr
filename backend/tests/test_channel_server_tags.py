@@ -425,6 +425,9 @@ def test_no_ai_follows_a_jellyfin_export(no_ai):
 
 def test_no_ai_server_flag(no_ai, tmp_path):
     assert _no_server_anywhere(no_ai("--server", "plex"))          # no export summary
+    # A Jellyfin run keeps Plex channels already in the file (test_cli_keeps_other_server);
+    # start from no file so every channel here is this run's.
+    (tmp_path / "channels.json").unlink()
     chans = _read_json(no_ai("--server", "jellyfin"))["channels"]
     assert all(c["server"] == "jellyfin" for c in chans)
     chans = _read_json(no_ai("--server", "jellyfin", summary={"server": "jellyfin"}))["channels"]

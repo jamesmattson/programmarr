@@ -151,6 +151,17 @@ def main():
         sys.exit(1)
     server = args.server or exported or "plex"
 
+    # The other server's channels in the file this run overwrites stay in it, keep their
+    # numbers, and new channels are numbered around them. None for a Plex-only file.
+    # Includes any the CLI's AI path parked in the kept-channels sidecar.
+    try:
+        kept = channel_engine.kept_with_sidecar(channel_engine.read_channel_record(args.out),
+                                                channel_engine.read_kept_sidecar(args.out),
+                                                server)
+    except channel_engine.ChannelEngineError as e:
+        print(f"ERROR: {e}")
+        sys.exit(1)
+
     order = channel_blocks.resolve_order(parse_list(args.order) or None)
 
     # Resolve toggle selections (None = use defaults / all).
@@ -290,7 +301,8 @@ def main():
         "specialty": specialty_channels,
     }
     counts = {cat: len(bucket_map.get(cat, [])) for cat in channel_blocks.CANONICAL_ORDER}
-    numbers = channel_blocks.assign_numbers(order, counts, args.start)
+    numbers = channel_blocks.assign_numbers(order, counts, args.start,
+                                            skip=channel_engine.numbers_in_use(kept) or None)
 
     print("\nCategory order and numbers:")
     for cat in order:
@@ -309,6 +321,12 @@ def main():
     channel_engine.tag_channels(channels, server)
 
     # ── Write output ───────────────────────────────────────────────────────────
+    if kept:
+        names = ", ".join(sorted({channel_engine.SERVER_NAMES.get(channel_engine.channel_server(c),
+                                                                  channel_engine.channel_server(c))
+                                  for c in kept}))
+        print(f"\nKeeping {len(kept)} {names} channel(s) already in {args.out}")
+        channels = channels + kept
     channels.sort(key=lambda c: c["number"])
     output = {
         "channels": channels,
@@ -318,6 +336,7 @@ def main():
 
     with open(args.out, "w", encoding="utf-8") as f:
         json.dump(output, f, indent=2, ensure_ascii=False)
+    channel_engine.settle_kept_sidecar(args.out, channels, server)
 
     print(f"\nWrote {len(channels)} channels to {args.out}")
     print("Edit placeholder channels (content: []) before running create.py")
