@@ -14,7 +14,7 @@ export const api = {
   saveConfig: (data: Record<string, any>) =>
     req('/config', { method: 'POST', body: JSON.stringify(data) }),
   getConfigStatus: () =>
-    req<{ configured: boolean; has_tmdb: boolean; has_auth: boolean }>('/config/status'),
+    req<{ configured: boolean; has_tmdb: boolean; has_auth: boolean; servers?: string[]; run_server?: string; kept_channel_numbers?: number[] }>('/config/status'),
 
   getStatus: () =>
     req<{ tunarr: ConnStatus; plex: ConnStatus }>('/status'),

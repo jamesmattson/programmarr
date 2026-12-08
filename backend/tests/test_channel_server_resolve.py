@@ -516,11 +516,14 @@ def test_recipe_preview_by_server(tunarr, tmp_path, monkeypatch):
 
 # ── surgical deploy: in-place updates ─────────────────────────────────────────────
 
-def _surgical(pr, deployed, desired):
+def _surgical(pr, deployed, desired, server=None):
+    """One Add/Edit deploy. A draft is for one server: a Jellyfin draft carries the
+    top-level "server": "jellyfin" compose writes; a Plex draft carries none."""
     data = pr._test_data_dir
     (data / "config.json").write_text(json.dumps(BOTH_CFG))
     (data / "channels.json").write_text(json.dumps({"channels": deployed}))
-    (data / "channels.draft.json").write_text(json.dumps({"channels": desired}))
+    draft = {"channels": desired, **({"server": server} if server else {})}
+    (data / "channels.draft.json").write_text(json.dumps(draft))
 
     async def run():
         resp = await pr.run_surgical_deploy()
@@ -533,14 +536,32 @@ DESIRED = [_plex(1, "Plex Heat", ["Heat"]), _jf(2, "Jelly Heat", ["Heat"])]
 
 
 def test_surgical_updates_resolve_against_each_channels_server(tunarr, pr):
+    # Each run is for one server; each updates its own channel from its own index.
     fake = tunarr([PLEX, JELLY], channels=TUNARR_LIVE)
-    out = _surgical(pr, DEPLOYED, DESIRED)
+    out = _surgical(pr, DEPLOYED, DESIRED[:1])
+    assert '"returncode": 0' in out
+    out = _surgical(pr, DEPLOYED, DESIRED[1:], server="jellyfin")
     assert '"returncode": 0' in out
     assert fake.posted == {"t1": {"p-heat"}, "t2": {"j-heat"}}
 
 
+def test_surgical_refuses_a_draft_that_mixes_servers(tunarr, pr):
+    """One draft holding both servers' channels (untagged top level = a Plex run with a
+    Jellyfin channel in it) is refused before any Tunarr call or file change."""
+    fake = tunarr([PLEX, JELLY], channels=TUNARR_LIVE)
+    with pytest.raises(HTTPException) as e:
+        _surgical(pr, DEPLOYED, DESIRED)
+    assert e.value.status_code == 400 and "#2 Jelly Heat" in e.value.detail
+    assert fake.calls == [] and fake.posted == {}
+    assert json.loads((pr._test_data_dir / "channels.json").read_text()) == {"channels": DEPLOYED}
+    assert (pr._test_data_dir / "channels.draft.json").exists()
+
+
 def test_surgical_update_skips_a_server_tunarr_lacks_and_updates_the_rest(tunarr, pr):
     fake = tunarr([PLEX], channels=TUNARR_LIVE)
-    out = _surgical(pr, DEPLOYED, DESIRED)
+    out = _surgical(pr, DEPLOYED, DESIRED[1:], server="jellyfin")
     assert "Not updating #2 Jelly Heat" in out and '"returncode": 1' in out
+    assert fake.posted == {}
+    out = _surgical(pr, DEPLOYED, DESIRED[:1])
+    assert '"returncode": 0' in out
     assert fake.posted == {"t1": {"p-heat"}}

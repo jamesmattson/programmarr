@@ -202,6 +202,30 @@ def write_config(cfg: dict, path: Path | None = None) -> None:
     os.replace(tmp, path)
 
 
+def _server_status(config: dict) -> dict:
+    """What the Run page's Nuke wording needs: which servers are set up, which server a
+    run is for by default, and the numbers of deployed channels (channels.json) that
+    another server holds — a Nuke keeps those. An unreadable channels.json counts as
+    none here; the deploy itself refuses it."""
+    # Imported here: channel_engine lives with the scripts, which are on sys.path once
+    # the app (or a test) has set it up — not necessarily when this module is imported.
+    import channel_engine
+    run = channel_engine.run_server(config)
+    kept: list = []
+    try:
+        with open(DATA_DIR / "channels.json", encoding="utf-8") as f:
+            record = json.load(f)
+        channels = record.get("channels", []) if isinstance(record, dict) else record
+        for ch in channels if isinstance(channels, list) else []:
+            if (isinstance(ch, dict) and isinstance(ch.get("number"), int)
+                    and channel_engine.channel_server(ch) != run):
+                kept.append(ch["number"])
+    except (OSError, ValueError):
+        kept = []
+    return {"servers": channel_engine.configured_servers(config), "run_server": run,
+            "kept_channel_numbers": sorted(kept)}
+
+
 @router.get("/config/status")
 def config_status():
     config = load_config()
@@ -212,4 +236,7 @@ def config_status():
         "configured": bool(config.get("tunarr_url") and has_plex),
         "has_tmdb": bool(config.get("tmdb_api_key")),
         "has_auth": bool(config.get("auth_username") and config.get("auth_password")),
+        # servers / run_server / kept_channel_numbers: the Run page names the server in
+        # its Nuke wording when both are set up or another server's channels are kept.
+        **_server_status(config),
     }
