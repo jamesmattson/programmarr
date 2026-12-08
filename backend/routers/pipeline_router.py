@@ -206,15 +206,99 @@ class ExportOptions(BaseModel):
     tv_sections: Optional[list[str]] = None
     tunarr_movie_libs: Optional[list[str]] = None  # Tunarr library UUIDs for extra sources
     tunarr_tv_libs: Optional[list[str]] = None
+    server: Optional[str] = None  # "plex" / "jellyfin"; None = channel_engine.run_server's default
+
+
+def _requested_server(requested: Optional[str]) -> Optional[str]:
+    """A request's optional `server`, checked against config: None when not sent, else
+    the server it names — 400 when it's unknown or not set up (channel_engine.run_server)."""
+    # Not a str: not sent (a direct call to a route sees FastAPI's Form/Query default).
+    if not isinstance(requested, str) or not requested.strip():
+        return None
+    try:
+        return channel_engine.run_server(_load_config(), requested)
+    except channel_engine.ChannelEngineError as e:
+        raise HTTPException(400, str(e))
+
+
+def _build_server(requested: Optional[str]) -> str:
+    """Which server channels built now (compose, AI extras) are for: the request's
+    `server`, else the server the last export read (plex_library.csv holds that server's
+    titles), else channel_engine.run_server's default. A request that contradicts the
+    export is refused — it would tag one server's titles as the other's."""
+    server = _requested_server(requested)
+    exported = channel_engine.export_server(DATA_DIR)
+    if server and exported and server != exported:
+        raise HTTPException(400, f"plex_library.csv was exported from "
+                                 f"{channel_engine.SERVER_NAMES[exported]}, not "
+                                 f"{channel_engine.SERVER_NAMES[server]} — run Export for "
+                                 f"{channel_engine.SERVER_NAMES[server]} first.")
+    if server:
+        return server
+    if exported:
+        # A Jellyfin export whose server has since been removed from Settings: say so
+        # rather than tag channels for a server Programmarr can't use. (A Plex export
+        # is the untagged default and keeps working exactly as before.)
+        if exported != "plex" and exported not in channel_engine.configured_servers(_load_config()):
+            name = channel_engine.SERVER_NAMES[exported]
+            raise HTTPException(400, f"plex_library.csv was exported from {name}, but {name} "
+                                     f"is no longer set up in Programmarr. Set it up again, or "
+                                     f"run Export for the server you use now.")
+        return exported
+    return channel_engine.run_server(_load_config())
+
+
+def _tag_draft(data: dict, server: str) -> None:
+    """Tag a freshly built draft for `server`, in place: a Jellyfin draft carries a
+    top-level "server": "jellyfin" (so later additions follow it) and every channel is
+    tagged; a Plex draft carries no tag anywhere — exactly what it always held."""
+    channel_engine.tag_channels(data.get("channels", []), server)
+    if channel_engine.channel_server_tag(server):
+        data["server"] = server
+    else:
+        data.pop("server", None)
+
+
+def _draft_server(draft: dict) -> str:
+    """The server a draft is for: its top-level tag, else Plex (an untagged draft is Plex)."""
+    return "jellyfin" if draft.get("server") == "jellyfin" else "plex"
+
+
+def _tunarr_library_entries(source: dict) -> list[dict]:
+    """Picker entries ("tunarr:" keys) for one Tunarr source's enabled movie/shows libraries."""
+    source_name = source.get("name", source.get("type", "Unknown"))
+    out = []
+    for lib in source.get("libraries", []):
+        if not lib.get("enabled"):
+            continue
+        media_type = lib.get("mediaType", "")
+        lib_type = ("movie" if media_type in ("movie", "movies")
+                    else "show" if media_type == "shows" else None)
+        if not lib_type:
+            continue
+        out.append({"key": f"tunarr:{lib['id']}", "title": lib.get("name", lib["id"]),
+                    "type": lib_type, "server": source_name})
+    return out
 
 
 @router.get("/pipeline/libraries")
-def list_libraries():
+def list_libraries(server: Optional[str] = Query(None)):
     cfg = _load_config()
     plex_url   = cfg.get("plex_url", "").rstrip("/").lower()
     plex_token = cfg.get("plex_token", "")
     tunarr_url = cfg.get("tunarr_url", "").rstrip("/")
     channel_engine.set_tunarr_auth_from_config(cfg)
+    run = _requested_server(server) or channel_engine.run_server(cfg)
+    if run != "plex":
+        # A Jellyfin run exports from Tunarr's index of that server: list only its
+        # libraries (never Plex's — channels play from one server).
+        if not tunarr_url:
+            raise HTTPException(400, "Tunarr not configured")
+        try:
+            sources = channel_engine.get_server_sources(tunarr_url, run)
+        except channel_engine.ChannelEngineError as e:
+            raise HTTPException(502, str(e))
+        return [entry for source in sources for entry in _tunarr_library_entries(source)]
     if not plex_url or not plex_token:
         raise HTTPException(400, "Plex not configured")
 
@@ -244,17 +328,11 @@ def list_libraries():
             # Skip the primary Plex — its sections are already listed above.
             if source.get("type") == "plex" and source.get("uri", "").rstrip("/").lower() == plex_url:
                 continue
-            source_name = source.get("name", source.get("type", "Unknown"))
-            for lib in source.get("libraries", []):
-                if not lib.get("enabled"):
-                    continue
-                media_type = lib.get("mediaType", "")
-                lib_type = ("movie" if media_type in ("movie", "movies")
-                            else "show" if media_type == "shows" else None)
-                if not lib_type:
-                    continue
-                result.append({"key": f"tunarr:{lib['id']}", "title": lib.get("name", lib["id"]),
-                                "type": lib_type, "server": source_name})
+            # A Plex run never offers another media server's libraries (e.g. Jellyfin):
+            # its titles couldn't play on a Plex channel.
+            if source.get("type") in channel_engine.SERVER_TYPES and source.get("type") != "plex":
+                continue
+            result.extend(_tunarr_library_entries(source))
 
     # Nothing to show AND a known reason: say the reason instead of rendering an
     # empty picker the user can't act on.
@@ -277,6 +355,9 @@ async def run_export(opts: ExportOptions = ExportOptions()):
         args += ["--tunarr-movie-libs", ",".join(opts.tunarr_movie_libs)]
     if opts.tunarr_tv_libs is not None:
         args += ["--tunarr-tv-libs", ",".join(opts.tunarr_tv_libs)]
+    server = _requested_server(opts.server)
+    if server:
+        args += ["--server", server]
     return _sse(_stream("export.py", args, "export"))
 
 
@@ -1701,6 +1782,7 @@ async def validate(
     file: Optional[UploadFile] = File(None),
     content: Optional[str] = Form(None),
     append: bool = Form(False),
+    server: Optional[str] = Form(None),
 ):
     if file:
         raw = (await file.read()).decode("utf-8", errors="replace")
@@ -1739,6 +1821,16 @@ async def validate(
         if cpath.exists():
             with open(cpath, encoding="utf-8") as f:
                 existing = json.load(f)
+            # New channels follow the draft's server; a request for the other one is refused.
+            run = _draft_server(existing)
+            asked = _requested_server(server)
+            if asked and asked != run:
+                raise HTTPException(400, f"The draft is for {channel_engine.SERVER_NAMES[run]}; "
+                                         f"it can't take {channel_engine.SERVER_NAMES[asked]} channels.")
+        else:
+            run = _build_server(server)
+            _tag_draft(existing, run)
+        channel_engine.tag_channels(new_channels, run)
         kept = existing.get("channels", [])
         used = {c.get("number") for c in kept}
         seen_names = {(c.get("name") or "").strip().lower() for c in kept}
@@ -1769,6 +1861,7 @@ async def validate(
         return {"ok": True, "count": len(data["channels"]), "added": added,
                 "skipped_dupes": skipped_dupes, "channels": data["channels"]}
 
+    _tag_draft(data, _build_server(server))
     with open(DATA_DIR / "channels.draft.json", "w", encoding="utf-8") as f:
         json.dump(data, f, indent=2)
 
@@ -1863,6 +1956,7 @@ class ComposeRequest(BaseModel):
     # Applied to every channel built in this batch (surfaced as Planner toggles):
     live: bool = False                      # mark channels auto-updating
     commercials: dict | None = None         # {filler_list_id, filler_list_name?, pad_minutes?}
+    server: Optional[str] = None            # "plex" / "jellyfin"; None = the last export's server
 
 
 # Which compose category (bucket) each candidate kind maps to, and its shuffle default.
@@ -2045,6 +2139,7 @@ def compose_channels(req: ComposeRequest):
     movies, shows = _load_library()
     if not movies and not shows:
         raise HTTPException(404, "Run Export first — plex_library.csv not found")
+    server = _build_server(req.server)
 
     # Resolve + bucket by category, preserving input order within each.
     buckets: dict[str, list[dict]] = {c: [] for c in _CATEGORY_ORDER}
@@ -2107,6 +2202,7 @@ def compose_channels(req: ComposeRequest):
             channels.append({"number": num, **ch, **extras})
 
     data = {"channels": channels, "orphaned": [], "suggested_channels": []}
+    _tag_draft(data, server)
     with open(DATA_DIR / "channels.draft.json", "w", encoding="utf-8") as f:
         json.dump(data, f, indent=2, ensure_ascii=False)
 
@@ -2125,8 +2221,10 @@ async def run_no_ai(
     decades: Optional[str] = Query(None),
     types: Optional[str] = Query(None),
     min_items: Optional[int] = Query(None),
+    server: Optional[str] = Query(None),
 ):
     args = []
+    requested = _requested_server(server)
     if start != 1:
         args += ["--start", str(start)]
     if genres is not None:
@@ -2140,6 +2238,8 @@ async def run_no_ai(
     # Pass the configured category order so the CLI generator matches the Planner.
     order = channel_blocks.resolve_order(_load_config().get("channel_order"))
     args += ["--order", ",".join(order)]
+    if requested:
+        args += ["--server", requested]
     return _sse(_stream("generate_no_ai.py", args, "no_ai"))
 
 

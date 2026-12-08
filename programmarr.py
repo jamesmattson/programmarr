@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 """programmarr.py - Interactive CLI for the Programmarr pipeline."""
 
+import argparse
 import json
 import os
 import subprocess
 import sys
 import urllib.request
+
+import channel_engine
 
 RESET  = "\033[0m"
 BOLD   = "\033[1m"
@@ -16,6 +19,23 @@ CYAN   = "\033[36m"
 RED    = "\033[31m"
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+
+# The media server this session's runs are for (--server); None = each script's default
+# (export: Jellyfin when it's the only server set up, else Plex; later steps: whatever
+# the export read).
+SERVER = None
+
+
+def server_args():
+    return ["--server", SERVER] if SERVER else []
+
+
+def tag_for_run(channels):
+    """Tag channels the LLM wrote for the server this run is for: --server, else the
+    server the export read (export_summary.json), else Plex. Jellyfin channels get
+    "server": "jellyfin"; Plex channels carry no tag. True if anything changed."""
+    server = SERVER or channel_engine.export_server(SCRIPT_DIR) or "plex"
+    return channel_engine.tag_channels(channels, server)
 
 
 def run(cmd):
@@ -145,9 +165,14 @@ def validate_and_fix_channels_json(path):
     try:
         data = json.loads(raw)
         if isinstance(data, dict) and "channels" in data:
+            if isinstance(data["channels"], list) and tag_for_run(data["channels"]):
+                with open(path, "w", encoding="utf-8") as f:
+                    json.dump(data, f, indent=2)
+                success(f"channels.json ready: {len(data['channels'])} channels.")
             return True
         if isinstance(data, list):
             warn("channels.json is a bare JSON array — wrapping automatically.")
+            tag_for_run(data)
             data = {"channels": data, "orphaned": [], "suggested_channels": []}
             with open(path, "w", encoding="utf-8") as f:
                 json.dump(data, f, indent=2)
@@ -182,6 +207,7 @@ def validate_and_fix_channels_json(path):
         return False
 
     warn(f"Detected JSONL format — converting ({len(channels)} channels).")
+    tag_for_run(channels)
     data = {"channels": channels, "orphaned": [], "suggested_channels": []}
     with open(path, "w", encoding="utf-8") as f:
         json.dump(data, f, indent=2)
@@ -344,7 +370,7 @@ def workflow_ai():
     header("AI Path")
 
     step("Exporting Plex library...")
-    result = run(["export.py"])
+    result = run(["export.py"] + server_args())
     if result.returncode != 0:
         error("Export failed.")
         return
@@ -397,13 +423,13 @@ def workflow_no_ai():
     header("No-AI Path")
 
     step("Exporting Plex library...")
-    result = run(["export.py"])
+    result = run(["export.py"] + server_args())
     if result.returncode != 0:
         error("Export failed.")
         return
 
     step("Generating channels from metadata...")
-    result = run(["generate_no_ai.py"])
+    result = run(["generate_no_ai.py"] + server_args())
     if result.returncode != 0:
         error("Generation failed.")
         return
@@ -505,6 +531,14 @@ def main_menu():
 # ── Entry point ───────────────────────────────────────────────────────────────
 
 def main():
+    global SERVER
+    # add_help=False + parse_known_args: any other argument (even --help) is ignored and
+    # the menu runs, as it always did.
+    parser = argparse.ArgumentParser(description="Interactive Programmarr pipeline", add_help=False)
+    parser.add_argument("--server", choices=channel_engine.SERVER_TYPES, default=None,
+                        help="Media server this session's channels play from (default: "
+                             "Jellyfin when it's the only server set up, else Plex).")
+    SERVER = parser.parse_known_args()[0].server
     config_path = os.path.join(SCRIPT_DIR, "config.json")
     if not os.path.exists(config_path):
         setup_config()

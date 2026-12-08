@@ -131,7 +131,8 @@ def _failing_run(monkeypatch, answer, **kw):
         return answer if path == "/api/media-sources" else None
     monkeypatch.setattr(channel_engine, "api", fake_api)
     monkeypatch.setattr(channel_engine, "_endpoint_status", lambda u, p, timeout=10: None)
-    channel_engine.set_tunarr_auth()
+    # No Tunarr auth for this run; monkeypatch puts back whatever was set before.
+    monkeypatch.setattr(channel_engine, "_TUNARR_AUTH", None)
     with pytest.raises(channel_engine.ChannelEngineError) as e:
         channel_engine.build_library_index("http://t", **kw)
     return calls.count("/api/media-sources"), str(e.value)
@@ -285,7 +286,8 @@ def test_library_index_keeps_its_server_through_pickle_and_copy(tunarr):
     ({"plex_url": "http://p", "plex_token": "t"}, ["plex"]),
     ({"plex_url": "http://p"}, []),
     ({"plex_servers": [{"url": "http://p", "token": "t"}]}, ["plex"]),
-    ({"plex_servers": [{"url": "http://p"}]}, []),
+    ({"plex_servers": [{"url": "http://p"}]}, ["plex"]),                # LAN, no token
+    ({"plex_servers": [{"url": "http://p", "token": ""}]}, ["plex"]),   # as Settings saves it
     ({"plex_servers": [{"token": "t"}, {"url": "http://p2", "token": "t2"}]}, ["plex"]),
     ({"jellyfin_url": "http://j"}, []),
     ({"jellyfin_api_key": "k"}, []),

@@ -57,8 +57,28 @@ def get_channels():
     return load()
 
 
+def _server_tag_or_400(channel: dict):
+    """A channel's `server` as it should be stored: "jellyfin", or None (no key — Plex).
+    "plex" is accepted and stored as no key; any other value is a 400."""
+    try:
+        return channel_engine.channel_server_tag(channel.get("server"))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+def _set_server_tag(channel: dict, tag) -> None:
+    if tag:
+        channel["server"] = tag
+    else:
+        channel.pop("server", None)
+
+
 @router.put("/channels")
 def replace_channels(data: dict):
+    # Each channel keeps the server tag it was sent with; only a known one is stored.
+    for ch in data.get("channels") or []:
+        if isinstance(ch, dict) and "server" in ch:
+            _set_server_tag(ch, _server_tag_or_400(ch))
     save(data)
     return {"ok": True}
 
@@ -81,6 +101,18 @@ def update_channel(number: int, channel: dict):
             channel.pop("icon", None)
             if "icon" in ch:
                 channel["icon"] = ch["icon"]
+            # Which server a channel plays from is fixed when it's built: the editor's
+            # payload doesn't carry it, so keep the saved one — a save never drops a
+            # Jellyfin tag nor adds one to a Plex channel. A payload naming the other
+            # server is refused rather than silently ignored.
+            sent = _server_tag_or_400(channel)
+            saved = "jellyfin" if ch.get("server") == "jellyfin" else None
+            if "server" in channel and sent != saved:
+                raise HTTPException(400, "A channel's media server can't be changed by "
+                                         "editing it — build it again for the other server.")
+            channel.pop("server", None)
+            if "server" in ch:
+                channel["server"] = ch["server"]   # exactly as saved
             data["channels"][i] = channel
             save(data)
             return {"ok": True}

@@ -10,6 +10,7 @@ Usage:
     python export.py                    # writes plex_library.csv
     python export.py --out myfile.csv   # custom output path
     python export.py --no-crossref      # skip Tunarr sync check
+    python export.py --server jellyfin  # export Tunarr's Jellyfin libraries instead
 """
 
 import argparse
@@ -27,7 +28,7 @@ OUTPUT_FILE = "plex_library.csv"
 
 # ── Config ─────────────────────────────────────────────────────────────────────
 
-def load_config():
+def load_config(require_plex=True):
     try:
         with open(CONFIG_FILE) as f:
             cfg = json.load(f)
@@ -38,11 +39,16 @@ def load_config():
     if not cfg.get("tunarr_url"):
         print(f"ERROR: 'tunarr_url' missing from {CONFIG_FILE}")
         sys.exit(1)
+    if require_plex:
+        require_plex_config(cfg)
+    return cfg
+
+
+def require_plex_config(cfg):
     has_plex = cfg.get("plex_servers") or (cfg.get("plex_url") and cfg.get("plex_token"))
     if not has_plex:
         print(f"ERROR: Plex connection missing — set plex_servers or plex_url + plex_token in {CONFIG_FILE}")
         sys.exit(1)
-    return cfg
 
 
 def _get_plex_servers(cfg):
@@ -211,12 +217,54 @@ def build_extra_rows_from_tunarr(tunarr_url, seen_movie_titles, seen_show_titles
     sources = tunarr_get(tunarr_url, "/api/media-sources") or []
     if not sources:
         return [], []
+    # A Plex run reads only Plex (plus sources that aren't another media server, e.g.
+    # local folders): channels play from ONE server, so a Jellyfin-only title in a Plex
+    # export would build a channel that can't find it.
+    sources = [s for s in sources if s.get("type") not in OTHER_SERVERS["plex"]]
 
-    extra_movie_rows = []
-    extra_show_rows  = []
+    extra_movie_rows, extra_show_rows = _rows_from_sources(
+        tunarr_url, sources, seen_movie_titles, seen_show_titles,
+        allowed_movie_libs, allowed_tv_libs,
+        lambda source: source.get("name", source.get("type", "Tunarr")))
+
+    new_movies = len(extra_movie_rows)
+    new_shows  = len(extra_show_rows)
+    if new_movies or new_shows:
+        print(f"  Found {new_movies} additional movies, {new_shows} additional TV shows from Tunarr")
+    else:
+        print("  No additional content (primary Plex covers everything)")
+
+    return extra_movie_rows, extra_show_rows
+
+
+# The media-server source types a run for each server must NOT read.
+OTHER_SERVERS = {srv: set(channel_engine.SERVER_TYPES) - {srv} for srv in channel_engine.SERVER_TYPES}
+
+
+def _parse_lib_ids(raw):
+    """--tunarr-*-libs: None = all, else the set of Tunarr library UUIDs (empty = none)."""
+    if raw is None:
+        return None
+    return {s.strip() for s in raw.split(",") if s.strip()}
+
+
+def _rows_from_sources(tunarr_url, sources, seen_movie_titles, seen_show_titles,
+                       allowed_movie_libs, allowed_tv_libs, source_name_for, failed_libs=None):
+    """CSV rows for every enabled movie/shows library of `sources`, skipping titles
+    already seen (and adding the new ones to the seen sets). allowed_*_libs: see
+    build_extra_rows_from_tunarr. A library Tunarr couldn't return is read as empty;
+    pass `failed_libs` (a list) to have its name recorded there too."""
+    movie_rows = []
+    show_rows  = []
+
+    def _programs(lib):
+        programs = channel_engine.get_library_programs(tunarr_url, lib["id"])
+        if programs is None and failed_libs is not None:
+            failed_libs.append(lib.get("name", lib["id"]))
+        return programs or []
 
     for source in sources:
-        source_name = source.get("name", source.get("type", "Tunarr"))
+        source_name = source_name_for(source)
         libs = source.get("libraries", [])
         movie_libs = [l for l in libs if l.get("mediaType") in ("movie", "movies") and l.get("enabled")]
         show_libs  = [l for l in libs if l.get("mediaType") == "shows" and l.get("enabled")]
@@ -224,21 +272,19 @@ def build_extra_rows_from_tunarr(tunarr_url, seen_movie_titles, seen_show_titles
         for lib in movie_libs:
             if allowed_movie_libs is not None and lib["id"] not in allowed_movie_libs:
                 continue
-            programs = channel_engine.get_library_programs(tunarr_url, lib["id"]) or []
-            for p in programs:
+            for p in _programs(lib):
                 prog = p.get("program", {})
                 title = prog.get("title", "")
                 if not title or title.lower().strip() in seen_movie_titles:
                     continue
                 seen_movie_titles.add(title.lower().strip())
-                extra_movie_rows.append(tunarr_movie_to_row(prog, source_name))
+                movie_rows.append(tunarr_movie_to_row(prog, source_name))
 
         for lib in show_libs:
             if allowed_tv_libs is not None and lib["id"] not in allowed_tv_libs:
                 continue
-            programs = channel_engine.get_library_programs(tunarr_url, lib["id"]) or []
             shows: dict = {}
-            for p in programs:
+            for p in _programs(lib):
                 prog = p.get("program", {})
                 show = prog.get("show", {})
                 show_title = show.get("title", "")
@@ -249,16 +295,9 @@ def build_extra_rows_from_tunarr(tunarr_url, seen_movie_titles, seen_show_titles
                 shows[key]["episodes"].append(prog)
             for key, s in shows.items():
                 seen_show_titles.add(key)
-                extra_show_rows.append(tunarr_show_to_row(s["title"], s["episodes"], s["source"]))
+                show_rows.append(tunarr_show_to_row(s["title"], s["episodes"], s["source"]))
 
-    new_movies = len(extra_movie_rows)
-    new_shows  = len(extra_show_rows)
-    if new_movies or new_shows:
-        print(f"  Found {new_movies} additional movies, {new_shows} additional TV shows from Tunarr")
-    else:
-        print("  No additional content (primary Plex covers everything)")
-
-    return extra_movie_rows, extra_show_rows
+    return movie_rows, show_rows
 
 
 # ── Row builders ───────────────────────────────────────────────────────────────
@@ -319,6 +358,69 @@ def show_to_row(item):
     }
 
 
+CSV_FIELDS = ["Title", "Year", "Type", "Rating", "Genres", "Director", "Studio", "Actors", "Seasons", "Episodes",
+              "Country", "Mood", "Style", "Source"]
+
+
+# ── Jellyfin export (read from Tunarr) ─────────────────────────────────────────
+
+def export_from_tunarr(args, tunarr_url, server):
+    """Export ONE non-Plex server's library from Tunarr's index of it.
+
+    Tunarr already holds the server's libraries in the same shape as Plex ones, so the
+    rows come from there (the tunarr_*_to_row builders) — no direct calls to the server.
+    Country/Mood/Style are Plex-only tags and stay empty. Only this server's sources are
+    read: a Jellyfin export never picks up Plex titles. export_summary.json records the
+    server, so later steps (compose, generate_no_ai) tag the channels they build."""
+    name = channel_engine.SERVER_NAMES[server]
+    print(f"\n[1/2] Reading {name} libraries from Tunarr...")
+    if args.movie_sections is not None or args.tv_sections is not None:
+        print(f"  Note: --movie-sections/--tv-sections are Plex section keys; ignored for {name}.")
+    try:
+        sources = channel_engine.get_server_sources(tunarr_url, server)
+    except channel_engine.ChannelEngineError as e:
+        print(f"ERROR: {e}")
+        sys.exit(1)
+
+    # The Run page always sends both lists, and one is empty when a kind has nothing
+    # picked (or no library of that kind exists). These ARE the primary libraries here,
+    # so an empty selection means "all of this server's libraries", not "none".
+    movie_libs = _parse_lib_ids(args.tunarr_movie_libs) or None
+    tv_libs = _parse_lib_ids(args.tunarr_tv_libs) or None
+
+    multi = len(sources) > 1
+    failed_libs: list = []
+    movie_rows, show_rows = _rows_from_sources(
+        tunarr_url, sources, set(), set(), movie_libs, tv_libs,
+        lambda source: source.get("name", name) if multi else "",
+        failed_libs=failed_libs)
+    if failed_libs:
+        print(f"  ! WARNING: could not read {len(failed_libs)} librar"
+              f"{'y' if len(failed_libs) == 1 else 'ies'} from Tunarr: " + ", ".join(failed_libs))
+    rows = movie_rows + show_rows
+    if not rows:
+        print(f"ERROR: No content read from any {name} library in Tunarr")
+        sys.exit(1)
+
+    print("\n[2/2] Building export...")
+    with open(args.out, "w", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(f, fieldnames=CSV_FIELDS)
+        writer.writeheader()
+        writer.writerows(rows)
+
+    print(f"\n  Exported {len(movie_rows)} movies, {len(show_rows)} TV shows -> {args.out}")
+    print(f"\nDone. Feed {args.out} to your LLM with the prompt in PROMPT.md")
+
+    with open(channel_engine.EXPORT_SUMMARY_FILE, "w", encoding="utf-8") as f:
+        json.dump({
+            "movies": len(movie_rows),
+            "tv_shows": len(show_rows),
+            "skipped_movies": 0,
+            "skipped_shows": 0,
+            "server": server,
+        }, f)
+
+
 # ── Main ───────────────────────────────────────────────────────────────────────
 
 def main():
@@ -333,11 +435,24 @@ def main():
                         help="Comma-separated Tunarr library UUIDs for extra movie sources (auto = all, empty = skip).")
     parser.add_argument("--tunarr-tv-libs", default=None,
                         help="Comma-separated Tunarr library UUIDs for extra TV sources (auto = all, empty = skip).")
+    parser.add_argument("--server", choices=channel_engine.SERVER_TYPES, default=None,
+                        help="Which media server to export: plex reads Plex directly; jellyfin "
+                             "reads Tunarr's Jellyfin libraries. Default: Jellyfin when it is the "
+                             "only server set up in config.json, else Plex.")
     args = parser.parse_args()
 
-    cfg = load_config()
+    cfg = load_config(require_plex=False)
+    try:
+        server = channel_engine.run_server(cfg, args.server)
+    except channel_engine.ChannelEngineError as e:
+        print(f"ERROR: {e}")
+        sys.exit(1)
     channel_engine.set_tunarr_auth_from_config(cfg)
     tunarr_url = cfg["tunarr_url"].rstrip("/")
+    if server != "plex":
+        export_from_tunarr(args, tunarr_url, server)
+        return
+    require_plex_config(cfg)
     plex_server_list = _get_plex_servers(cfg)
     multi = len(plex_server_list) > 1
 
@@ -403,12 +518,7 @@ def main():
     # ── Supplement from other Tunarr sources ───────────────────────────────────
     # Pull content that Tunarr knows about but isn't in the primary Plex export.
     # allowed_*_libs: None = all (auto/CLI), set = user-selected, empty set = skip.
-    def _parse_lib_ids(raw):
-        if raw is None:
-            return None
-        ids = {s.strip() for s in raw.split(",") if s.strip()}
-        return ids  # empty set means "user selected nothing" → skip all
-
+    # allowed_*_libs: empty set means "user selected nothing" → skip all.
     allowed_movie_libs = _parse_lib_ids(args.tunarr_movie_libs)
     allowed_tv_libs    = _parse_lib_ids(args.tunarr_tv_libs)
 
@@ -457,10 +567,8 @@ def main():
     rows.extend(extra_show_rows)
 
     # ── Write CSV ──────────────────────────────────────────────────────────────
-    fieldnames = ["Title", "Year", "Type", "Rating", "Genres", "Director", "Studio", "Actors", "Seasons", "Episodes",
-                  "Country", "Mood", "Style", "Source"]
     with open(args.out, "w", newline="", encoding="utf-8") as f:
-        writer = csv.DictWriter(f, fieldnames=fieldnames)
+        writer = csv.DictWriter(f, fieldnames=CSV_FIELDS)
         writer.writeheader()
         writer.writerows(rows)
 

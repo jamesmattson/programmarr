@@ -180,11 +180,12 @@ def _sources_for(tunarr_url, server):
 def configured_servers(cfg):
     """Which media servers are set up in Programmarr's config, in SERVER_TYPES order.
 
-    Plex: plex_servers, or the legacy plex_url + plex_token pair. Jellyfin: both
-    jellyfin_url and jellyfin_api_key. Pure — the caller passes the loaded config."""
+    Plex: any plex_servers entry (a LAN server may have no token), or the legacy
+    plex_url + plex_token pair — the same rule as config_status and export.py. Jellyfin:
+    both jellyfin_url and jellyfin_api_key. Pure — the caller passes the loaded config."""
     cfg = cfg or {}
     out = []
-    if any(s.get("url") and s.get("token") for s in cfg.get("plex_servers") or [])             or (cfg.get("plex_url") and cfg.get("plex_token")):
+    if cfg.get("plex_servers") or (cfg.get("plex_url") and cfg.get("plex_token")):
         out.append("plex")
     if cfg.get("jellyfin_url") and cfg.get("jellyfin_api_key"):
         out.append("jellyfin")
@@ -217,6 +218,91 @@ def server_missing_error(server):
         f"(Settings -> Media Sources), then run Programmarr again. These channels play "
         f"only from {name}, so Programmarr won't use another server's libraries instead."
     )
+
+
+_SETUP_KEYS = {"plex": "plex_url and plex_token (or plex_servers)",
+               "jellyfin": "jellyfin_url and jellyfin_api_key"}
+
+
+def run_server(cfg, requested=None):
+    """Which media server ("plex" / "jellyfin") one run — an export, a compose, a
+    deploy — is for. Each run is for ONE server.
+
+    An explicit `requested` server wins when it is set up in `cfg`; a request for an
+    unknown server, or one that isn't set up, raises ChannelEngineError. With nothing
+    requested: Jellyfin when Jellyfin is the only server set up, otherwise Plex (both
+    set up, or neither) — so a Plex user's runs never change. Pure."""
+    if requested is not None and str(requested).strip():
+        server = str(requested).strip().lower()
+        if server not in SERVER_TYPES:
+            raise ChannelEngineError(f"Unknown media server {requested!r}; expected one of "
+                                     + ", ".join(SERVER_TYPES) + ".")
+        if server not in configured_servers(cfg):
+            name = SERVER_NAMES[server]
+            raise ChannelEngineError(
+                f"This run is for {name}, but {name} isn't set up in Programmarr yet. "
+                f"Add {_SETUP_KEYS[server]} to Programmarr's config.json, then run again.")
+        return server
+    return "jellyfin" if configured_servers(cfg) == ["jellyfin"] else "plex"
+
+
+def get_server_sources(tunarr_url, server):
+    """ONE server's Tunarr media sources, raising the same error a library scan for that
+    server would (see _pick_sources) when Tunarr has none."""
+    return _pick_sources(tunarr_url, server)[1]
+
+
+# ── Which server a channel plays from ────────────────────────────────────────────
+# A channel carries "server": "jellyfin" when it plays from Jellyfin. A channel with no
+# `server` key is a Plex channel, always — Plex channels are never tagged "plex", and
+# nothing rewrites saved files to add tags. So every writer that creates a channel for
+# a Jellyfin run must tag it, or it silently becomes a Plex channel.
+
+def channel_server_tag(value):
+    """The `server` value to store for a channel: "jellyfin", or None (no key) for Plex.
+    "plex" is accepted and means no key. Anything else raises ValueError."""
+    if value is None or value == "plex":
+        return None
+    if value == "jellyfin":
+        return "jellyfin"
+    raise ValueError(f"Unknown channel server {value!r}; expected \"jellyfin\" or none (Plex).")
+
+
+def tag_channels(channels, server):
+    """Mark freshly built channels as playing from `server`, in place: "server":
+    "jellyfin" on each for a Jellyfin run; for a Plex run no key (a stray one is
+    removed). Returns True if any channel changed — so a Plex run over untagged
+    channels changes nothing."""
+    tag = channel_server_tag(server)
+    changed = False
+    for ch in channels:
+        if not isinstance(ch, dict):
+            continue
+        if tag:
+            if ch.get("server") != tag:
+                ch["server"] = tag
+                changed = True
+        elif "server" in ch:
+            del ch["server"]
+            changed = True
+    return changed
+
+
+EXPORT_SUMMARY_FILE = "export_summary.json"
+
+
+def export_server(directory):
+    """Which server the last export in `directory` read: "jellyfin" when its
+    export_summary.json records it, "plex" for a summary without a `server` key (a Plex
+    export records nothing), or None when there's no readable summary."""
+    try:
+        with open(os.path.join(directory, EXPORT_SUMMARY_FILE), encoding="utf-8") as f:
+            summary = json.load(f)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(summary, dict):
+        return None
+    return "jellyfin" if summary.get("server") == "jellyfin" else "plex"
 
 
 def get_tunarr_version(tunarr_url):
