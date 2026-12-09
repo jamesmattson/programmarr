@@ -6,6 +6,44 @@ All notable changes to Programmarr are documented here. This project follows
 
 ## [Unreleased]
 
+### Added
+
+- **Jellyfin sources** (#36). If your Jellyfin server is a media source in Tunarr, Programmarr
+  can build channels from it. For now, add `jellyfin_url` and `jellyfin_api_key` to
+  `config.json` by hand. Like other secrets, the key is masked when the app sends settings
+  back, and changing the Jellyfin URL drops the saved key. With both servers set up the web
+  app builds Plex channels; use `--server jellyfin` on the CLI (`programmarr.py`,
+  `export.py`, `generate_no_ai.py`) for Jellyfin ones. Jellyfin channels can't use Plex
+  collections yet.
+- **Channels belong to one server** (#36). A Jellyfin channel is saved with
+  `"server": "jellyfin"`; a channel without it is a Plex channel, as every existing channel
+  is. Existing files are never rewritten. Each channel plays only from its own server's
+  library, so a title on both servers can't borrow the other server's copy, and each run
+  (export → build → deploy) is for one server. An Add/Edit deploy never changes or deletes the
+  other server's channels, and the Planner remembers picks per server.
+
+### Changed
+
+- **Nuke keeps the other server's channels** (#36). Nuke wipes only the server you're
+  building for. The other server's channels stay in Tunarr and in `channels.json`, and new
+  channels are numbered around them. This holds even if that server has since been removed
+  from Settings. With both servers set up, the Setup step names the server it will wipe.
+- **The CLI keeps the other server's channels too** (#36). In `programmarr.py`, "Wipe all"
+  and "Preserve channels below a number" leave the other server's channels in Tunarr, and the
+  No-AI, AI-import and Collections paths keep them in `channels.json` with their numbers (new
+  channels, including an LLM channel on a kept number, are numbered around them). So do
+  `generate_no_ai.py` and `generate_from_collections.py` run on their own. A Plex-only setup
+  sees no difference.
+- **An unreadable `channels.json` stops a deploy** (#36). If `channels.json` exists but can't
+  be read, a Nuke, the deploy dry-run, the deploy preview and the CLI's build and deploy steps
+  stop with a clear message to fix or remove the file, rather than guessing which channels to
+  keep. A missing file still means no channels, as before.
+- **A Plex run ignores Tunarr's Jellyfin sources** (#36). A Plex export and the library picker
+  no longer read Jellyfin libraries in Tunarr, so a Plex channel can't be built from titles
+  only Jellyfin has. This only affects setups whose Tunarr also has a Jellyfin source.
+- The error for a Tunarr with no supported source now ends "Emby and local-folder sources are
+  not supported." instead of "Jellyfin/Emby support is not implemented yet."
+
 ## [0.9.2] — 2026-11-30
 
 ### Fixed

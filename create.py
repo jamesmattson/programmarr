@@ -27,14 +27,18 @@ from channel_engine import (
     set_tunarr_auth_from_config,
     SHUFFLE_MAP,
     api,
-    build_library_index,
+    build_index_for_server,
+    channel_server,
     library_id_index,
     build_schedule,
     get_plex_sections,
     get_transcode_config,
     load_franchise_index,
     resolve_content,
+    resolve_title,
+    servers_of,
     set_programming,
+    SERVER_NAMES,
 )
 
 CONFIG_FILE = "config.json"
@@ -190,6 +194,23 @@ def create_channel(tunarr_url, number, name, transcode_id, filler_list_id=None,
 
 # ── Main ───────────────────────────────────────────────────────────────────────
 
+def _note_other_server(missing, server, indexes):
+    """Mark a missing plain title that another server's index (already built for this
+    deploy) does have: it is in the library, just not on this channel's server. Only a
+    deploy that mixes servers has another index, so a one-server deploy is unchanged."""
+    others = [s for s in indexes if s != server]
+    if not missing or not others:
+        return missing
+    out = []
+    for title in missing:
+        on = None
+        if isinstance(title, str) and not title.startswith("["):
+            on = next((s for s in others if resolve_title(title, *indexes[s])), None)
+        out.append(f"{title} (not on this channel's server; it's on "
+                   f"{SERVER_NAMES.get(on, on)})" if on else title)
+    return out
+
+
 def main():
     parser = argparse.ArgumentParser(description="Create Tunarr channels from channels.json")
     parser.add_argument("--json", default=DEFAULT_CHANNELS_FILE, help="Channel definition JSON file")
@@ -232,9 +253,11 @@ def main():
         print(f"Loaded {len(channels)} channels from {args.json}")
 
     # ── Set up Plex collection lookup if needed ────────────────────────────────
+    # Collections are read from Plex, so only Plex channels' collection refs count (a
+    # Jellyfin channel skips its own with a warning — see resolve_content).
     uses_collections = any(
         isinstance(item, dict) and "collection" in item
-        for ch in channels
+        for ch in channels if channel_server(ch) == "plex"
         for item in ch.get("content", [])
     )
     franchise_index = load_franchise_index(".")
@@ -249,14 +272,20 @@ def main():
         print(f"  Found {len(plex_sections)} sections")
 
     # ── Build library index ────────────────────────────────────────────────────
-    print("\nIndexing Tunarr library...")
-    try:
-        library_index = build_library_index(tunarr_url)
-    except ChannelEngineError as e:
-        print(f"ERROR: {e}")
-        sys.exit(1)
-    movie_map, show_map = library_index
-    id_index = library_id_index(library_index)
+    # One index per server the channels play from (a channel with no `server` is Plex),
+    # all built before anything is deleted or created. A server Tunarr has no source for
+    # stops the deploy here — its channels never fall back to another server's copies.
+    # With no channels left (e.g. --from above every channel) Plex is still indexed,
+    # exactly as before: same output, and no Plex source still stops before any delete.
+    indexes = {}
+    for server in servers_of(channels) or ["plex"]:
+        print("\nIndexing Tunarr library..." if server == "plex"
+              else f"\nIndexing Tunarr library ({SERVER_NAMES.get(server, server)})...")
+        try:
+            indexes[server] = build_index_for_server(tunarr_url, server, cfg)
+        except ChannelEngineError as e:
+            print(f"ERROR: {e}")
+            sys.exit(1)
 
     transcode_id = get_transcode_config(tunarr_url)
     if not transcode_id and not args.probe:
@@ -291,12 +320,17 @@ def main():
         comm_filler = comm.get("filler_list_id")
         comm_pad_ms = int(comm.get("pad_minutes", 5)) * 60000 if comm_filler else 0
 
+        server = channel_server(ch)
+        library_index = indexes[server]
+        movie_map, show_map = library_index
         resolved, missing = resolve_content(
             content_list, movie_map, show_map,
             plex_url=plex_url, plex_token=plex_token,
             plex_sections=plex_sections, collection_cache=collection_cache,
-            franchise_index=franchise_index, id_index=id_index,
+            franchise_index=franchise_index, id_index=library_id_index(library_index),
+            server=server,
         )
+        missing = _note_other_server(missing, server, indexes)
 
         if not resolved:
             print(f"  SKIP #{number} {name} — no content found in library")

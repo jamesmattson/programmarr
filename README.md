@@ -21,11 +21,11 @@ Channels can also be **self-maintaining**: mark one "live" and Programmarr re-ch
 
 **Requires:** [Tunarr](https://github.com/chrisbenincasa/tunarr) **1.x** + **Plex**
 
-> **Plex only.** Programmarr reads your library metadata from the Plex API, so it needs a
-> Plex-backed source in Tunarr. Jellyfin and Emby aren't supported yet — if a Tunarr has no
-> Plex source, Programmarr will tell you so rather than failing mysteriously.
-> Interested in Jellyfin support? Say so on
-> [the tracking issue](https://github.com/jamesmattson/programmarr/issues/36) — demand decides priority.
+> **Plex first; Jellyfin early.** Programmarr is built around Plex. **Jellyfin** works too if
+> your Jellyfin server is a media source in Tunarr: until a settings screen ships, add
+> `jellyfin_url` and `jellyfin_api_key` to `config.json` by hand (see
+> [Advanced Configuration](#advanced-configuration)). Emby isn't supported yet. Follow
+> [the tracking issue](https://github.com/jamesmattson/programmarr/issues/36) for progress.
 
 ---
 
@@ -273,6 +273,29 @@ These optional keys can be added directly to `config.json` (they're not in the U
 |-----|---------|-------------|
 | `tunarr_channel_group` | `tunarr` | Group/folder all generated channels are assigned to in Tunarr |
 | `tunarr_stream_mode` | `hls` | Streaming mode for generated channels. One of `hls`, `hls_slower`, `mpegts`, `hls_direct`, `hls_direct_v2` |
+| `jellyfin_url`, `jellyfin_api_key` | — | Your Jellyfin server, for building channels from Jellyfin (add both). The key is masked like other secrets; changing the URL drops the saved key |
+
+### Jellyfin
+
+Each channel plays from **one** server, and each run (export → build → deploy) is for one
+server. Plex and Jellyfin channels live side by side: building or deploying one server's
+channels — in the web app or the CLI — never changes or deletes the other's, new channels are
+numbered around them, and **Nuke** / "Wipe all" wipes only the server you're building for.
+
+- **Both servers set up:** the web app builds **Plex** channels. Build Jellyfin channels from
+  the CLI: `python programmarr.py --server jellyfin` (or `--server jellyfin` on `export.py`
+  and `generate_no_ai.py`).
+- **Only Jellyfin set up:** the web app stops at its first-run setup, because that asks for
+  Plex. Use the CLI instead with a hand-edited `config.json` (`tunarr_url`, `jellyfin_url`,
+  `jellyfin_api_key`); runs are for Jellyfin automatically. Skip the CLI's Plex DVR sync step.
+- Plex collections can't become Jellyfin channels yet.
+- Running `create.py` directly skips all of this: it deploys exactly the file you give it,
+  both servers' channels included, and its wipe doesn't spare the other server's channels.
+  Use `programmarr.py` (or the web app) to keep them.
+- **Deploy after generating.** The CLI rewrites `channels.json` when it generates, before it
+  deploys. If you generate channels for one server and then skip the deploy, that server's
+  older channels drop out of `channels.json` while still in Tunarr, and a later "Wipe all" for
+  the other server can delete them. Deploy each run you generate before switching servers.
 
 ### Channel Numbering
 

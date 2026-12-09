@@ -24,6 +24,7 @@ Usage:
     python generate_no_ai.py --types marathons,movies          # skip placeholder blocks
     python generate_no_ai.py --order marathon,movie,franchise  # category order
     python generate_no_ai.py --start 1                         # first channel number
+    python generate_no_ai.py --server jellyfin                 # channels play from Jellyfin
 
 Toggle flags (omit any flag to keep its default = "all"):
     --genres   comma-separated Plex genre tags for movie channels
@@ -34,6 +35,9 @@ Toggle flags (omit any flag to keep its default = "all"):
                (default: channel_blocks.CANONICAL_ORDER)
     --min-items minimum titles for a genre/decade channel (default 5)
     --start    first channel number (default 1)
+    --server   media server the channels play from: plex | jellyfin (default:
+               the server export_summary.json says the export read, else Plex).
+               Jellyfin channels carry "server": "jellyfin"; Plex ones carry no tag.
 """
 
 import argparse
@@ -43,6 +47,7 @@ import sys
 from collections import defaultdict
 
 import channel_blocks
+import channel_engine
 
 DEFAULT_CSV = "plex_library.csv"
 DEFAULT_OUT = "channels.json"
@@ -132,7 +137,30 @@ def main():
                              "are placeholder scaffolds.")
     parser.add_argument("--min-items", type=int, default=DEFAULT_MIN_ITEMS, metavar="N",
                         help=f"Minimum titles for a genre/decade movie channel (default: {DEFAULT_MIN_ITEMS}).")
+    parser.add_argument("--server", choices=channel_engine.SERVER_TYPES, default=None,
+                        help="Media server the channels play from (default: the server the last "
+                             "export read, per export_summary.json; else Plex).")
     args = parser.parse_args()
+    exported = channel_engine.export_server(".")
+    if args.server and exported and args.server != exported:
+        # The CSV holds the other server's titles: tagging them would build channels
+        # that can't play. Same rule as the web app's compose.
+        print(f"ERROR: {args.csv} was exported from {channel_engine.SERVER_NAMES[exported]}, "
+              f"not {channel_engine.SERVER_NAMES[args.server]}. Run export.py --server "
+              f"{args.server} first.")
+        sys.exit(1)
+    server = args.server or exported or "plex"
+
+    # The other server's channels in the file this run overwrites stay in it, keep their
+    # numbers, and new channels are numbered around them. None for a Plex-only file.
+    # Includes any the CLI's AI path parked in the kept-channels sidecar.
+    try:
+        kept = channel_engine.kept_with_sidecar(channel_engine.read_channel_record(args.out),
+                                                channel_engine.read_kept_sidecar(args.out),
+                                                server)
+    except channel_engine.ChannelEngineError as e:
+        print(f"ERROR: {e}")
+        sys.exit(1)
 
     order = channel_blocks.resolve_order(parse_list(args.order) or None)
 
@@ -273,7 +301,8 @@ def main():
         "specialty": specialty_channels,
     }
     counts = {cat: len(bucket_map.get(cat, [])) for cat in channel_blocks.CANONICAL_ORDER}
-    numbers = channel_blocks.assign_numbers(order, counts, args.start)
+    numbers = channel_blocks.assign_numbers(order, counts, args.start,
+                                            skip=channel_engine.numbers_in_use(kept) or None)
 
     print("\nCategory order and numbers:")
     for cat in order:
@@ -288,8 +317,16 @@ def main():
         cat_numbers = numbers.get(cat, [])
         for num, ch in zip(cat_numbers, cat_channels):
             channels.append({"number": num, **ch})
+    # Jellyfin channels must say so; a Plex channel carries no tag (no change for Plex).
+    channel_engine.tag_channels(channels, server)
 
     # ── Write output ───────────────────────────────────────────────────────────
+    if kept:
+        names = ", ".join(sorted({channel_engine.SERVER_NAMES.get(channel_engine.channel_server(c),
+                                                                  channel_engine.channel_server(c))
+                                  for c in kept}))
+        print(f"\nKeeping {len(kept)} {names} channel(s) already in {args.out}")
+        channels = channels + kept
     channels.sort(key=lambda c: c["number"])
     output = {
         "channels": channels,
@@ -299,6 +336,11 @@ def main():
 
     with open(args.out, "w", encoding="utf-8") as f:
         json.dump(output, f, indent=2, ensure_ascii=False)
+    try:
+        channel_engine.settle_kept_sidecar(args.out, channels, server)
+    except (OSError, channel_engine.ChannelEngineError) as e:
+        print(f"WARNING: couldn't tidy {channel_engine.KEPT_SIDECAR} ({e}); "
+              f"{args.out} is saved.")
 
     print(f"\nWrote {len(channels)} channels to {args.out}")
     print("Edit placeholder channels (content: []) before running create.py")

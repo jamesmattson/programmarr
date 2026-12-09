@@ -14,7 +14,7 @@ export const api = {
   saveConfig: (data: Record<string, any>) =>
     req('/config', { method: 'POST', body: JSON.stringify(data) }),
   getConfigStatus: () =>
-    req<{ configured: boolean; has_tmdb: boolean; has_auth: boolean }>('/config/status'),
+    req<{ configured: boolean; has_tmdb: boolean; has_auth: boolean; servers?: string[]; run_server?: string; kept_channel_numbers?: number[] }>('/config/status'),
 
   getStatus: () =>
     req<{ tunarr: ConnStatus; plex: ConnStatus }>('/status'),
@@ -49,9 +49,10 @@ export const api = {
     }),
   getLibraryTitles: () => req<string[]>('/library/titles'),
   // Every movie/show with exactly this title, each with a ready-to-save entry.
-  lookupLibrary: (title: string, kind?: 'movie' | 'show') =>
+  // `server`: the open channel's server; omitted for a Plex channel (no tag).
+  lookupLibrary: (title: string, kind?: 'movie' | 'show', server?: string) =>
     req<{ matches: LibraryMatch[] }>(
-      `/library/lookup?title=${encodeURIComponent(title)}${kind ? `&kind=${kind}` : ''}`),
+      `/library/lookup?title=${encodeURIComponent(title)}${kind ? `&kind=${kind}` : ''}${server ? `&server=${encodeURIComponent(server)}` : ''}`),
   // Check one channel against the library right now (skipped items, spare-id finds, ambiguous titles).
   getChannelReview: (n: number) => req<ChannelReview>(`/channels/${n}/review`),
 
@@ -155,10 +156,10 @@ export const api = {
     fetch(`${BASE}/pipeline/surgical-deploy`, { method: 'POST' }),
 
   // ── Live channels (recipes) ──
-  previewRecipe: (value: string, order?: string | null, exclude: string[] = [], match: 'title_contains' | 'franchise' = 'title_contains') =>
+  previewRecipe: (value: string, order?: string | null, exclude: string[] = [], match: 'title_contains' | 'franchise' = 'title_contains', server?: string) =>
     req<RecipePreview>('/recipes/preview', {
       method: 'POST',
-      body: JSON.stringify({ value, order, exclude, match }),
+      body: JSON.stringify(server ? { value, order, exclude, match, server } : { value, order, exclude, match }),
     }),
   getRecipesStatus: () => req<RecipesStatus>('/recipes/status'),
   runRecipes: (apply: boolean, only?: number) =>
@@ -229,6 +230,7 @@ export interface Channel {
   commercials?: Commercials;
   icon?: ChannelIcon;
   playback?: PlaybackSetting;
+  server?: 'jellyfin'; // absent = Plex
 }
 
 // ── Live channels (recipes) ──

@@ -159,6 +159,152 @@ def get_plex_sources(tunarr_url):
     return [s for s in sources if s.get("type") == "plex"]
 
 
+# The media servers whose Tunarr libraries Programmarr reads. Tunarr returns the same
+# program shape for every source type, so the scan doesn't care which one it reads —
+# but a channel only ever plays from ONE of them (see build_library_index's `server`).
+SERVER_TYPES = ("plex", "jellyfin")
+SERVER_NAMES = {"plex": "Plex", "jellyfin": "Jellyfin"}
+
+
+def get_jellyfin_sources(tunarr_url):
+    sources = api(tunarr_url, "GET", "/api/media-sources") or []
+    return [s for s in sources if s.get("type") == "jellyfin"]
+
+
+def _sources_for(tunarr_url, server):
+    # Plex goes through get_plex_sources so its callers (and the tests that stand in
+    # for it) see exactly the calls they always did.
+    return get_plex_sources(tunarr_url) if server == "plex" else get_jellyfin_sources(tunarr_url)
+
+
+def configured_servers(cfg):
+    """Which media servers are set up in Programmarr's config, in SERVER_TYPES order.
+
+    Plex: any plex_servers entry (a LAN server may have no token), or the legacy
+    plex_url + plex_token pair — the same rule as config_status and export.py. Jellyfin:
+    both jellyfin_url and jellyfin_api_key. Pure — the caller passes the loaded config."""
+    cfg = cfg or {}
+    out = []
+    if cfg.get("plex_servers") or (cfg.get("plex_url") and cfg.get("plex_token")):
+        out.append("plex")
+    if cfg.get("jellyfin_url") and cfg.get("jellyfin_api_key"):
+        out.append("jellyfin")
+    return out
+
+
+def server_not_set_up_error(server, cfg):
+    """A ChannelEngineError when Tunarr is to be read for `server` but that server isn't
+    set up in Programmarr (a half-finished setup), else None. Says exactly what is
+    missing rather than pointing the person at the other server."""
+    if server in configured_servers(cfg):
+        return None
+    if server == "jellyfin":
+        return ChannelEngineError(
+            "Tunarr has a Jellyfin source, but Jellyfin isn't set up in Programmarr yet. "
+            "Add jellyfin_url and jellyfin_api_key to Programmarr's config.json, then run again."
+        )
+    return ChannelEngineError(
+        "Tunarr has a Plex source, but Plex isn't set up in Programmarr yet. "
+        "Add plex_url and plex_token (or plex_servers) to Programmarr's config.json, then run again."
+    )
+
+
+def server_missing_error(server):
+    """The error for a run whose server has no source in Tunarr. The fix is to add that
+    server to Tunarr — never to read the other server's libraries instead."""
+    name = SERVER_NAMES.get(server, server)
+    return ChannelEngineError(
+        f"Tunarr has no {name} media source. Add your {name} server to Tunarr first "
+        f"(Settings -> Media Sources), then run Programmarr again. These channels play "
+        f"only from {name}, so Programmarr won't use another server's libraries instead."
+    )
+
+
+_SETUP_KEYS = {"plex": "plex_url and plex_token (or plex_servers)",
+               "jellyfin": "jellyfin_url and jellyfin_api_key"}
+
+
+def run_server(cfg, requested=None):
+    """Which media server ("plex" / "jellyfin") one run — an export, a compose, a
+    deploy — is for. Each run is for ONE server.
+
+    An explicit `requested` server wins when it is set up in `cfg`; a request for an
+    unknown server, or one that isn't set up, raises ChannelEngineError. With nothing
+    requested: Jellyfin when Jellyfin is the only server set up, otherwise Plex (both
+    set up, or neither) — so a Plex user's runs never change. Pure."""
+    if requested is not None and str(requested).strip():
+        server = str(requested).strip().lower()
+        if server not in SERVER_TYPES:
+            raise ChannelEngineError(f"Unknown media server {requested!r}; expected one of "
+                                     + ", ".join(SERVER_TYPES) + ".")
+        if server not in configured_servers(cfg):
+            name = SERVER_NAMES[server]
+            raise ChannelEngineError(
+                f"This run is for {name}, but {name} isn't set up in Programmarr yet. "
+                f"Add {_SETUP_KEYS[server]} to Programmarr's config.json, then run again.")
+        return server
+    return "jellyfin" if configured_servers(cfg) == ["jellyfin"] else "plex"
+
+
+def get_server_sources(tunarr_url, server):
+    """ONE server's Tunarr media sources, raising the same error a library scan for that
+    server would (see _pick_sources) when Tunarr has none."""
+    return _pick_sources(tunarr_url, server)[1]
+
+
+# ── Which server a channel plays from ────────────────────────────────────────────
+# A channel carries "server": "jellyfin" when it plays from Jellyfin. A channel with no
+# `server` key is a Plex channel, always — Plex channels are never tagged "plex", and
+# nothing rewrites saved files to add tags. So every writer that creates a channel for
+# a Jellyfin run must tag it, or it silently becomes a Plex channel.
+
+def channel_server_tag(value):
+    """The `server` value to store for a channel: "jellyfin", or None (no key) for Plex.
+    "plex" is accepted and means no key. Anything else raises ValueError."""
+    if value is None or value == "plex":
+        return None
+    if value == "jellyfin":
+        return "jellyfin"
+    raise ValueError(f"Unknown channel server {value!r}; expected \"jellyfin\" or none (Plex).")
+
+
+def tag_channels(channels, server):
+    """Mark freshly built channels as playing from `server`, in place: "server":
+    "jellyfin" on each for a Jellyfin run; for a Plex run no key (a stray one is
+    removed). Returns True if any channel changed — so a Plex run over untagged
+    channels changes nothing."""
+    tag = channel_server_tag(server)
+    changed = False
+    for ch in channels:
+        if not isinstance(ch, dict):
+            continue
+        if tag:
+            if ch.get("server") != tag:
+                ch["server"] = tag
+                changed = True
+        elif "server" in ch:
+            del ch["server"]
+            changed = True
+    return changed
+
+
+EXPORT_SUMMARY_FILE = "export_summary.json"
+
+
+def export_server(directory):
+    """Which server the last export in `directory` read: "jellyfin" when its
+    export_summary.json records it, "plex" for a summary without a `server` key (a Plex
+    export records nothing), or None when there's no readable summary."""
+    try:
+        with open(os.path.join(directory, EXPORT_SUMMARY_FILE), encoding="utf-8") as f:
+            summary = json.load(f)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(summary, dict):
+        return None
+    return "jellyfin" if summary.get("server") == "jellyfin" else "plex"
+
+
 def get_tunarr_version(tunarr_url):
     """Tunarr's self-reported version string, or None if it won't say.
 
@@ -191,13 +337,15 @@ def _version_suffix(tunarr_url):
     return f" (Tunarr reports version {v}.)" if v else ""
 
 
-def _no_plex_source_error(tunarr_url):
-    """Build an honest error for a Tunarr with no Plex media source.
+def _no_supported_source_error(tunarr_url, server=None):
+    """Build an honest error for a Tunarr with no source Programmarr can read.
 
-    Tunarr also supports jellyfin/emby/local sources. Programmarr's metadata
-    layer is Plex-only, so those users are genuinely unsupported — but telling
-    them "No Plex source found" reads like a broken Plex connection and sends
-    them debugging the wrong thing. Name what was actually there.
+    Tunarr also supports emby/local sources, which Programmarr can't read — but
+    telling those users "No Plex source found" reads like a broken Plex connection
+    and sends them debugging the wrong thing. Name what was actually there.
+
+    With `server` ("plex"/"jellyfin"), the run needs that one server: if Tunarr
+    answered and simply has none of it, say to add it (server_missing_error).
     """
     sources = api(tunarr_url, "GET", "/api/media-sources")
     if sources is None:
@@ -233,13 +381,16 @@ def _no_plex_source_error(tunarr_url):
         )
     if not sources:
         return ChannelEngineError(
-            "Tunarr has no media sources configured. Add your Plex server in "
-            "Tunarr first (Settings -> Media Sources), then run Programmarr."
+            f"Tunarr has no media sources configured. Add your {SERVER_NAMES.get(server, 'Plex')} "
+            "server in Tunarr first (Settings -> Media Sources), then run Programmarr."
         )
+    if server == "jellyfin":
+        return server_missing_error(server)
+    # A Plex run (server "plex" or none named) keeps the message Plex users always got.
     found = sorted({s.get("type", "unknown") for s in sources})
     return ChannelEngineError(
         "Programmarr currently requires a Plex-backed Tunarr source. "
-        f"Found: {', '.join(found)}. Jellyfin/Emby support is not implemented yet."
+        f"Found: {', '.join(found)}. Emby and local-folder sources are not supported."
     )
 
 
@@ -257,6 +408,12 @@ def _no_plex_source_error(tunarr_url):
 # knows about (home recordings, say) have only the last two, which is why both are kept.
 
 _ID_PRIORITY = ("tmdb", "plex", "tunarr")
+# Jellyfin items also keep their IMDb number. Plex items deliberately don't (Tunarr
+# sends one for them too): adding it would change every Plex user's saved channels.
+_JELLYFIN_ID_PRIORITY = ("tmdb", "imdb", "jellyfin", "tunarr")
+_ID_PRIORITY_FOR = {"plex": _ID_PRIORITY, "jellyfin": _JELLYFIN_ID_PRIORITY}
+# Every id the index is keyed by, in any server's priority order.
+_ALL_ID_SOURCES = ("tmdb", "imdb", "plex", "jellyfin", "tunarr")
 
 
 def _identifier_map(obj):
@@ -270,27 +427,27 @@ def _identifier_map(obj):
     return out
 
 
-def _ids_for(obj, tunarr_id):
+def _ids_for(obj, tunarr_id, server="plex"):
     ids = _identifier_map(obj)
-    if ids.get("plex"):
-        # Plex ids are only unique per Plex server; two servers can reuse a number.
-        ids["plex"] = f"{obj.get('mediaSourceId', '')}:{ids['plex']}"
+    if ids.get(server):
+        # A server's own ids are only unique per server; two servers can reuse a number.
+        ids[server] = f"{obj.get('mediaSourceId', '')}:{ids[server]}"
     if tunarr_id:
         ids["tunarr"] = str(tunarr_id)
     # Keep only the numbers we actually look things up by, so what gets saved into a
     # channel stays small.
-    return {s: ids[s] for s in _ID_PRIORITY if s in ids}
+    return {s: ids[s] for s in _ID_PRIORITY_FOR[server] if s in ids}
 
 
-def _movie_item(p):
+def _movie_item(p, server="plex"):
     prog = p.get("program", {})
     return {"type": "Movie", "title": prog.get("title", ""), "programs": [p],
-            "ids": _ids_for(prog, p.get("id") or prog.get("uuid")), "year": prog.get("year")}
+            "ids": _ids_for(prog, p.get("id") or prog.get("uuid"), server), "year": prog.get("year")}
 
 
-def _show_item(show, show_id):
+def _show_item(show, show_id, server="plex"):
     return {"type": "TV", "title": show.get("title", ""), "showId": show_id, "programs": [],
-            "ids": _ids_for(show, show_id), "year": show.get("year")}
+            "ids": _ids_for(show, show_id, server), "year": show.get("year")}
 
 
 def _best_copy(items):
@@ -304,7 +461,7 @@ def _build_id_index(movie_items, show_items):
     by_id = {"movie": {}, "show": {}}
     for kind, items in kinds.items():
         for item in items:
-            for source in _ID_PRIORITY:
+            for source in _ALL_ID_SOURCES:
                 value = item["ids"].get(source)
                 if value:
                     by_id[kind].setdefault((source, value), []).append(item)
@@ -335,18 +492,40 @@ def find_by_plex_id(kind, plex_id, id_index):
     return found[0] if len(found) == 1 else None
 
 
-def _scan_tunarr_library(tunarr_url):
-    """One pass over every enabled Plex-backed movie and TV library Tunarr has. Builds
-    both the by-title maps and the raw items the id index is made from, so a library is
-    fetched once."""
-    plex_sources = get_plex_sources(tunarr_url)
-    if not plex_sources:
-        raise _no_plex_source_error(tunarr_url)
+def _pick_sources(tunarr_url, server):
+    """(server, sources) for one scan. Every index holds ONE server's copies.
+
+    `server` given: only that server's sources; none in Tunarr is an error saying to add
+    it — never a read of the other server's libraries. `server` None: strictly Plex,
+    with exactly the Tunarr calls and errors it had before Jellyfin support — a channel
+    with no server is a Plex channel and never gets Jellyfin copies.
+
+    /api/media-sources is asked at most twice: once for the sources, and once more only
+    when building the error (as before Jellyfin support)."""
+    if server is not None:
+        if server not in SERVER_TYPES:
+            raise ChannelEngineError(f"Unknown media server {server!r}; expected one of "
+                                     + ", ".join(SERVER_TYPES) + ".")
+        sources = _sources_for(tunarr_url, server)
+        if not sources:
+            raise _no_supported_source_error(tunarr_url, server)
+        return server, sources
+    sources = get_plex_sources(tunarr_url)
+    if not sources:
+        raise _no_supported_source_error(tunarr_url)
+    return "plex", sources
+
+
+def _scan_tunarr_library(tunarr_url, server=None):
+    """One pass over every enabled movie and TV library of ONE server's Tunarr sources
+    (see _pick_sources). Builds both the by-title maps and the raw items the id index is
+    made from, so a library is fetched once. Also returns which server it read."""
+    server, sources = _pick_sources(tunarr_url, server)
 
     movie_map = {}
     movie_items = []      # every movie, one entry each — never merged by title
     # title-key -> {title, by_lib: {lib_id: {showId, programs}}}
-    # Collected across ALL Plex sources before picking the best copy per show.
+    # Collected across ALL of this server's sources before picking the best copy per show.
     tv_candidates = {}
     shows_by_uuid = {}    # every distinct show by its own Tunarr id — never merged by title
     # api() reports every failure as None, and treating that as "no programs"
@@ -371,10 +550,10 @@ def _scan_tunarr_library(tunarr_url):
                 key = title.lower().strip()
                 if key not in movie_map:
                     movie_map[key] = p
-            movie_items.append(_movie_item(p))
+            movie_items.append(_movie_item(p, server))
 
-    for source in plex_sources:
-        source_name = source.get("name", "Plex")
+    for source in sources:
+        source_name = source.get("name", SERVER_NAMES[server])
         libs = source.get("libraries", [])
         # A Plex server can expose MULTIPLE movie or shows libraries (e.g. 'TV Shows' AND
         # 'Cartoons'). Index every enabled one of each kind across all sources — picking only
@@ -409,10 +588,11 @@ def _scan_tunarr_library(tunarr_url):
 
                     item = shows_by_uuid.get(show_id)
                     if item is None:
-                        item = shows_by_uuid[show_id] = _show_item(show, show_id)
+                        item = shows_by_uuid[show_id] = _show_item(show, show_id, server)
                     item["programs"].append(p)
 
-    return movie_map, movie_items, tv_candidates, list(shows_by_uuid.values()), failed_libs, attempted_libs
+    return (movie_map, movie_items, tv_candidates, list(shows_by_uuid.values()), failed_libs,
+            attempted_libs, server)
 
 
 def _check_failed_libs(failed_libs, attempted_libs):
@@ -448,17 +628,21 @@ class LibraryIndex(tuple):
     """(movie_map, show_map) — exactly what build_library_index has always returned, so
     `movie_map, show_map = build_library_index(url)` keeps working everywhere — with the
     id index from the same scan riding along as `.id_index`. Read it through
-    library_id_index(), which also copes with a plain 2-tuple (None = title-only)."""
+    library_id_index(), which also copes with a plain 2-tuple (None = title-only).
 
-    def __new__(cls, movie_map, show_map, id_index=None):
+    `.server` is the media server ("plex" / "jellyfin") every copy in this index came
+    from — an index never mixes servers. Read it through library_server()."""
+
+    def __new__(cls, movie_map, show_map, id_index=None, server=None):
         obj = super().__new__(cls, (movie_map, show_map))
         obj.id_index = id_index
+        obj.server = server
         return obj
 
     def __reduce__(self):
         # tuple's default reduce calls __new__ with only the tuple, which lacks show_map —
-        # so pickle, copy.copy and deepcopy all failed. Rebuild from all three parts.
-        return (type(self), (self[0], self[1], self.id_index))
+        # so pickle, copy.copy and deepcopy all failed. Rebuild from all the parts.
+        return (type(self), (self[0], self[1], self.id_index, self.server))
 
 
 def library_id_index(library_index):
@@ -467,20 +651,257 @@ def library_id_index(library_index):
     return getattr(library_index, "id_index", None)
 
 
-def build_library_index(tunarr_url):
-    movie_map, movie_items, tv_candidates, show_items, failed_libs, attempted_libs = \
-        _scan_tunarr_library(tunarr_url)
+def library_server(library_index):
+    """Which media server ("plex" / "jellyfin") a build_library_index result's copies
+    all came from, or None when it doesn't say (a plain 2-tuple)."""
+    return getattr(library_index, "server", None)
+
+
+def build_library_index(tunarr_url, server=None):
+    """Index ONE media server's Tunarr libraries.
+
+    `server` ("plex" / "jellyfin"): only that server's copies — a channel never plays
+    another server's. Tunarr having no source for it raises, telling the person to add
+    it. None: strictly Plex, exactly as before Jellyfin support — see _pick_sources."""
+    movie_map, movie_items, tv_candidates, show_items, failed_libs, attempted_libs, server = \
+        _scan_tunarr_library(tunarr_url, server)
     _check_failed_libs(failed_libs, attempted_libs)
     print(f"  Indexed {len(movie_map)} movies")
     show_map = _collapse_show_map(tv_candidates)
     print(f"  Indexed {len(show_map)} TV shows")
-    return LibraryIndex(movie_map, show_map, _build_id_index(movie_items, show_items))
+    return LibraryIndex(movie_map, show_map, _build_id_index(movie_items, show_items), server)
 
 
-def build_library_index_with_ids(tunarr_url):
+def build_library_index_with_ids(tunarr_url, server=None):
     """build_library_index unpacked as (movie_map, show_map, id_index)."""
-    index = build_library_index(tunarr_url)
+    index = build_library_index(tunarr_url, server)
     return index[0], index[1], library_id_index(index)
+
+
+def channel_server(channel):
+    """The media server a saved channel plays from: "plex" for a channel with no
+    `server` key (always — whatever else is set up), else its tag ("jellyfin"). An
+    unknown tag is returned as is, so building an index for it fails loudly instead of
+    quietly reading Plex."""
+    tag = channel.get("server") if isinstance(channel, dict) else None
+    return "plex" if tag in (None, "plex") else tag
+
+
+def servers_of(channels):
+    """The servers these channels play from, Plex first — one index each."""
+    found = {channel_server(ch) for ch in channels or []}
+    return sorted(found, key=lambda s: (SERVER_TYPES.index(s) if s in SERVER_TYPES else
+                                        len(SERVER_TYPES), str(s)))
+
+
+# ── A run for one server keeps the other server's channels ─────────────────────────
+# Shared by the CLI scripts (programmarr.py, generate_no_ai.py,
+# generate_from_collections.py): whatever they write or deploy for `server`, every
+# channel of another server stays in channels.json, keeps its number and is protected
+# in Tunarr. For a Plex-only channels.json there is nothing to keep, so nothing changes.
+
+def parse_channel_text(raw):
+    """Parse channel definitions in every form the CLI accepts. Pure; returns
+    (form, value, bad_lines):
+
+      ("json", parsed, [])        — the text is JSON (an object, a bare array, …)
+      ("jsonl", channels, bad)    — one channel object per line; only lines starting
+                                    with "{" count, and only objects with a "number"
+                                    are channels; `bad` lists the 1-based lines skipped
+      (None, [], bad)             — neither form yields a channel
+    """
+    try:
+        return "json", json.loads(raw), []
+    except ValueError:
+        pass
+    channels, bad_lines = [], []
+    for i, line in enumerate(raw.splitlines(), 1):
+        line = line.strip()
+        if not line or not line.startswith("{"):
+            continue
+        try:
+            obj = json.loads(line)
+        except ValueError:
+            bad_lines.append(i)
+            continue
+        if isinstance(obj, dict) and "number" in obj:
+            channels.append(obj)
+        else:
+            bad_lines.append(i)
+    return ("jsonl" if channels else None), channels, bad_lines
+
+
+def read_channel_record(path):
+    """The channels saved in the channels.json at `path`, read without changing the file:
+    [] when there is no file (or it is blank). Any form parse_channel_text accepts counts
+    — a channels object, a bare array, or JSONL (one channel per line).
+
+    A file none of those forms can parse raises ChannelEngineError instead of reading as
+    empty: a run must know which of the other server's channels to keep."""
+    if not os.path.exists(path):
+        return []
+    unreadable = (f"{os.path.basename(path)} can't be read ({{why}}). Fix it or remove it, "
+                  f"then run again: Programmarr must know which of your other media "
+                  f"server's channels to keep.")
+    try:
+        with open(path, encoding="utf-8") as f:
+            raw = f.read()
+    except (OSError, ValueError) as e:
+        raise ChannelEngineError(unreadable.format(why=e))
+    if not raw.strip():
+        return []
+    form, value, _bad = parse_channel_text(raw)
+    if form is None:
+        raise ChannelEngineError(unreadable.format(why="not JSON, and no channel lines"))
+    if form == "json" and isinstance(value, dict):
+        # One line of JSONL is also a JSON object: a lone channel, not an empty record.
+        value = value["channels"] if "channels" in value else (
+            [value] if "number" in value else [])
+    if not isinstance(value, list):
+        return []
+    return [ch for ch in value if isinstance(ch, dict)]
+
+
+def channels_to_keep(channels, server):
+    """The channels a run for `server` must leave alone: those of any other server."""
+    return [ch for ch in channels or [] if channel_server(ch) != server]
+
+
+def numbers_in_use(channels):
+    """The int channel numbers `channels` hold."""
+    used = set()
+    for ch in channels or []:
+        num = ch.get("number") if isinstance(ch, dict) else None
+        if isinstance(num, int):
+            used.add(num)
+    return used
+
+
+def renumber_clear_of(channels, taken):
+    """Move each channel whose number is in `taken` to the lowest number above it that
+    neither `taken` nor any of `channels` uses, in place. Returns [(old, new), ...] for
+    the channels moved; nothing moves when nothing collides."""
+    taken = set(taken)
+    occupied = taken | numbers_in_use(channels)
+    moved = []
+    for ch in channels:
+        num = ch.get("number")
+        if not (isinstance(num, int) and num in taken):
+            continue
+        new = num + 1
+        while new in occupied:
+            new += 1
+        ch["number"] = new
+        occupied.add(new)
+        moved.append((num, new))
+    return moved
+
+
+# The kept-channels sidecar. The CLI's AI path has the user save LLM output over
+# channels.json; for that window the other server's channels are written to
+# channels.kept.json next to it (gitignored via channels*.json), so a failed import or a
+# Ctrl+C can't lose them. Every keep decision reads it until channels.json holds those
+# channels again. Only a run that has channels to keep ever writes one.
+
+KEPT_SIDECAR = "channels.kept.json"
+
+
+def kept_sidecar_path(record_path):
+    return os.path.join(os.path.dirname(record_path) or ".", KEPT_SIDECAR)
+
+
+def kept_with_sidecar(record, sidecar, server):
+    """Pure: the channels a run for `server` keeps — the record's other-server channels,
+    plus the sidecar's other-server channels on numbers none of those already holds."""
+    kept = channels_to_keep(record, server)
+    held = numbers_in_use(kept)
+    for ch in channels_to_keep(sidecar, server):
+        num = ch.get("number")
+        if num not in held:
+            kept.append(ch)
+            held.add(num)
+    return kept
+
+
+def _parked_key(ch):
+    return ch.get("number"), channel_server(ch)
+
+
+def merge_parked(parked, kept):
+    """Pure: the sidecar after parking `kept` on top of what it already holds. Nothing
+    already parked is dropped — whatever server it belongs to — only replaced by the
+    entry of `kept` with the same number and server."""
+    fresh = {_parked_key(ch) for ch in kept}
+    merged = [ch for ch in parked or [] if _parked_key(ch) not in fresh] + list(kept)
+    return sorted(merged, key=lambda c: (c.get("number") or 0, channel_server(c)))
+
+
+def sidecar_leftover(sidecar, record, server, rebuilt=True):
+    """Pure: what the sidecar must still hold after a run for `server` wrote `record`.
+
+    Another server's entry goes once `record` holds that server's channel on its number
+    (it is back, or the record's own channel there wins, as in kept_with_sidecar).
+    `server`'s own entries go when the run `rebuilt` all of `server`'s channels (an AI
+    import, generate_no_ai, a full wipe: they are superseded); after a partial write
+    (collections, a web Add/Edit deploy) only one `record` holds unchanged goes — a new
+    channel that took its number doesn't make it vanish."""
+    present = {_parked_key(ch) for ch in record or []}
+    record = list(record or [])
+
+    def settled(ch):
+        if channel_server(ch) != server:
+            return _parked_key(ch) in present
+        return rebuilt or ch in record
+    return [ch for ch in sidecar or [] if not settled(ch)]
+
+
+def read_kept_sidecar(record_path):
+    """The sidecar's channels ([] when there is none); unreadable raises, as for the record."""
+    return read_channel_record(kept_sidecar_path(record_path))
+
+
+def write_kept_sidecar(record_path, channels):
+    with open(kept_sidecar_path(record_path), "w", encoding="utf-8") as f:
+        json.dump({"channels": channels}, f, indent=2, ensure_ascii=False)
+
+
+def park_kept_channels(record_path, kept):
+    """Park `kept` in the sidecar, merged into what it already holds (merge_parked)."""
+    write_kept_sidecar(record_path, merge_parked(read_kept_sidecar(record_path), kept))
+
+
+def settle_kept_sidecar(record_path, record, server, rebuilt=True):
+    """After a run for `server` wrote `record` to `record_path`: shrink the sidecar to
+    sidecar_leftover, deleting it when nothing is left. No sidecar: nothing happens."""
+    path = kept_sidecar_path(record_path)
+    if not os.path.exists(path):
+        return
+    leftover = sidecar_leftover(read_channel_record(path), record, server, rebuilt)
+    if leftover:
+        write_kept_sidecar(record_path, leftover)
+    else:
+        os.remove(path)
+
+
+def build_index_for_server(tunarr_url, server, cfg=None):
+    """build_library_index for the channels of ONE server (see channel_server).
+
+    Plex makes exactly the call it always did (`build_library_index(tunarr_url)`), so a
+    Plex user's Tunarr calls and errors don't change. Any other server reads only its
+    own sources and raises when Tunarr has none — never falling back to Plex. With `cfg`
+    (the loaded config) a Jellyfin index also refuses when Jellyfin isn't set up in
+    Programmarr (server_not_set_up_error)."""
+    if server == "plex":
+        return build_library_index(tunarr_url)
+    if cfg is not None:
+        err = server_not_set_up_error(server, cfg)
+        if err is not None:
+            # Refuse before any library read (a full scan only to refuse would stall
+            # Tunarr). Asking for the sources first keeps the message true: no source in
+            # Tunarr raises "add it to Tunarr"; otherwise it's the not-set-up error.
+            _pick_sources(tunarr_url, server)
+            raise err
+    return build_library_index(tunarr_url, server)
 
 
 def find_by_title(title, id_index, kind=None):
@@ -585,11 +1006,20 @@ def apply_healed(content, healed):
     return out
 
 
+def _id_priority_of(ids):
+    """The order a saved entry's ids are tried in. Only Jellyfin entries carry a
+    `jellyfin` or `imdb` id; anything else is tried exactly as before Jellyfin support."""
+    if ids.get("jellyfin") or (ids.get("imdb") and not ids.get("plex")):
+        return _JELLYFIN_ID_PRIORITY
+    return _ID_PRIORITY
+
+
 def resolve_by_ids(kind, ids, title, year, id_index):
     """Find the exact movie/show a saved channel entry means — without guessing.
 
     `kind` is "movie" or "show"; `ids` is the entry's saved numbers ({'tmdb': ..,
-    'plex': .., 'tunarr': ..}). Numbers are tried in priority order (TMDB, Plex, Tunarr).
+    'plex': .., 'tunarr': ..}). Numbers are tried in priority order (TMDB, Plex, Tunarr;
+    for a Jellyfin entry TMDB, IMDb, Jellyfin, Tunarr).
     If the first one stopped matching (a re-match changed it) but a spare still finds
     the item, that's a heal: the caller gets the item's current numbers to re-save.
     As a last resort the saved title + year may name exactly one item of that kind.
@@ -601,7 +1031,7 @@ def resolve_by_ids(kind, ids, title, year, id_index):
       "missing"   nothing matched
     """
     by_id = id_index["by_id"].get(kind, {})
-    tried = [s for s in _ID_PRIORITY if ids.get(s)]
+    tried = [s for s in _id_priority_of(ids) if ids.get(s)]
     for n, source in enumerate(tried):
         item = by_id.get((source, str(ids[source])))
         if item is not None:
@@ -909,8 +1339,13 @@ def _resolve_collection_member(member, movie_map, show_map, id_index):
 
 def resolve_content(content_list, movie_map, show_map,
                     plex_url=None, plex_token=None, plex_sections=None, collection_cache=None,
-                    franchise_index=None, id_index=None, report=None):
+                    franchise_index=None, id_index=None, report=None, server=None):
     """Resolve a channel's content list into (resolved_items, missing).
+
+    `server` is the media server the channel plays from (channel_server); the maps and
+    `id_index` must come from that server's index. It only matters for collection refs:
+    collections are read from Plex, so on a Jellyfin channel they are skipped with a
+    warning (and reported missing) rather than matched into Jellyfin items.
 
     Each entry is one of:
     - A plain title string — matched against the Tunarr library index by exact title.
@@ -998,6 +1433,12 @@ def resolve_content(content_list, movie_map, show_map,
             else:
                 _flag_ambiguous(entry[kind], kind)
                 expanded_titles.append((entry[kind], kind))  # resolved in order below
+        elif isinstance(entry, dict) and "collection" in entry and server not in (None, "plex"):
+            col_name = entry["collection"]
+            print(f"    WARNING: Collection '{col_name}' skipped — collections on "
+                  f"{SERVER_NAMES.get(server, server)} channels come in a later version")
+            _miss(f"[collection:{col_name}]",
+                  f"collections on {SERVER_NAMES.get(server, server)} channels come in a later version")
         elif isinstance(entry, dict) and "collection" in entry:
             col_name = entry["collection"]
             col_members = resolve_collection_members(plex_url, plex_token, col_name, plex_sections, collection_cache)

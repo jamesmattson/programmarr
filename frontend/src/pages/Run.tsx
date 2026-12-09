@@ -180,6 +180,9 @@ function SetupStep({ setup, onChange, onDone, onNuke }: {
   onNuke: () => void;
 }) {
   const [hasTmdb, setHasTmdb] = useState(false);
+  // Nuke wording names the servers when both are set up or channels.json holds another
+  // server's channels (a Nuke keeps those). Otherwise today's text, unchanged.
+  const [serverInfo, setServerInfo] = useState<{ both: boolean; run: string; kept: number[] }>({ both: false, run: 'plex', kept: [] });
   const [tunarrChannels, setTunarrChannels] = useState<{ number: number; name: string }[]>([]);
   const [checkedNums, setCheckedNums] = useState<Set<number>>(new Set());
   const [loading, setLoading] = useState(true);
@@ -194,7 +197,10 @@ function SetupStep({ setup, onChange, onDone, onNuke }: {
 
   useEffect(() => {
     Promise.all([
-      api.getConfigStatus().then(s => setHasTmdb(s.has_tmdb)).catch(() => {}),
+      api.getConfigStatus().then(s => {
+        setHasTmdb(s.has_tmdb);
+        setServerInfo({ both: (s.servers ?? []).length > 1, run: s.run_server ?? 'plex', kept: s.kept_channel_numbers ?? [] });
+      }).catch(() => {}),
       api.getTunarrChannels().then(chs => {
         const sorted = [...chs].sort((a, b) => a.number - b.number);
         setTunarrChannels(sorted);
@@ -236,6 +242,12 @@ function SetupStep({ setup, onChange, onDone, onNuke }: {
 
   const checkedCount = checkedNums.size;
   const isEdit = setup.mode === 'edit';
+  const nameServers = serverInfo.both || serverInfo.kept.length > 0;
+  const runName = serverInfo.run === 'jellyfin' ? 'Jellyfin' : 'Plex';
+  const keptName = serverInfo.run === 'jellyfin' ? 'Plex' : 'Jellyfin';
+  const keptSet = new Set(serverInfo.kept);
+  const keptCount = tunarrChannels.filter(c => keptSet.has(c.number)).length;
+  const wipedCount = tunarrChannels.length - keptCount;
 
   return (
     <Stack gap="lg">
@@ -247,7 +259,9 @@ function SetupStep({ setup, onChange, onDone, onNuke }: {
             <ModeCard
               icon={<IconX size={22} />}
               title="🧨 Nuke and start over"
-              desc="Wipe all managed channels and build fresh from 1. Your Planner picks are kept."
+              desc={nameServers
+                ? `Wipe all ${runName} channels and build fresh. Your ${keptName} channels and Planner picks are kept.`
+                : 'Wipe all managed channels and build fresh from 1. Your Planner picks are kept.'}
               active={setup.mode === 'nuke'}
               onClick={() => setMode('nuke')}
             />
@@ -368,7 +382,9 @@ function SetupStep({ setup, onChange, onDone, onNuke }: {
         <Card withBorder p="md">
           <Text fw={700} mb="sm">Existing Tunarr channels</Text>
           <Text size="sm" c="dimmed">
-            All {tunarrChannels.length} existing channel{tunarrChannels.length !== 1 ? 's' : ''} will be wiped and rebuilt from scratch.
+            {nameServers
+              ? <>{wipedCount} existing channel{wipedCount !== 1 ? 's' : ''} will be wiped and rebuilt from scratch.{keptCount > 0 && <> Your {keptCount} {keptName} channel{keptCount !== 1 ? 's are' : ' is'} kept.</>}</>
+              : <>All {tunarrChannels.length} existing channel{tunarrChannels.length !== 1 ? 's' : ''} will be wiped and rebuilt from scratch.</>}
           </Text>
         </Card>
       )}

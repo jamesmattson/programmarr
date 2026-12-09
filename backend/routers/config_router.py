@@ -31,6 +31,10 @@ class ConfigModel(BaseModel):
     # Whether the app polls GitHub for a newer release (the in-app update banner).
     # Default on; stored explicitly so the falsy-prune below can't drop a False.
     update_check_enabled: bool = True
+    # Jellyfin (read-only for now: no Settings field sends these yet). None = not sent,
+    # so a Settings save leaves keys edited by hand in config.json alone.
+    jellyfin_url: str | None = None
+    jellyfin_api_key: str | None = None
 
 
 def _norm_url(u) -> str:
@@ -66,6 +70,13 @@ def saved_tunarr_password_for(cfg: dict, url: str) -> str:
     return ""
 
 
+def saved_jellyfin_key_for(cfg: dict, url: str) -> str:
+    """The stored Jellyfin API key, only if `url` is the saved Jellyfin URL (see above)."""
+    if _norm_url(url) and _norm_url(url) == _norm_url(cfg.get("jellyfin_url")):
+        return cfg.get("jellyfin_api_key", "")
+    return ""
+
+
 def _path() -> Path:
     return DATA_DIR / "config.json"
 
@@ -89,6 +100,8 @@ def get_config():
         config["tmdb_api_key"] = MASK
     if config.get("tunarr_password"):
         config["tunarr_password"] = MASK
+    if config.get("jellyfin_api_key"):
+        config["jellyfin_api_key"] = MASK
     if config.get("plex_servers"):
         config["plex_servers"] = [
             {**s, "token": MASK} if s.get("token") else s
@@ -112,6 +125,19 @@ def save_config(config: ConfigModel):
     for field in ("auth_password", "plex_token", "tmdb_api_key", "tunarr_password"):
         if data.get(field) == MASK:
             data[field] = existing.get(field, "")
+    # Jellyfin keys only change when the request sends them (None = leave as saved).
+    for field in ("jellyfin_url", "jellyfin_api_key"):
+        if data.get(field) is None:
+            data.pop(field, None)
+    jf_url = data.get("jellyfin_url", existing.get("jellyfin_url"))
+    jf_url_changed = _norm_url(jf_url) != _norm_url(existing.get("jellyfin_url"))
+    if data.get("jellyfin_api_key") == MASK:
+        if jf_url_changed and _norm_url(jf_url):
+            raise HTTPException(400, "Re-enter the Jellyfin API key to change the Jellyfin URL.")
+        data["jellyfin_api_key"] = saved_jellyfin_key_for(existing, jf_url)
+    elif jf_url_changed and not data.get("jellyfin_api_key"):
+        # A new (or cleared) URL never inherits the saved key: it would go to that host.
+        data["jellyfin_api_key"] = ""
     # Lists must bypass the falsy-prune below ([] is falsy but meaningful as "no change").
     # channel_order: only overwrite when non-empty so an Onboarding save can't wipe it.
     order = data.pop("channel_order", None) or []
@@ -176,6 +202,37 @@ def write_config(cfg: dict, path: Path | None = None) -> None:
     os.replace(tmp, path)
 
 
+def _server_status(config: dict) -> dict:
+    """What the Run page's Nuke wording needs: which servers are set up, which server a
+    run is for by default, and the numbers of deployed channels (channels.json) that
+    another server holds — a Nuke keeps those. An unreadable channels.json counts as
+    none here; the deploy itself refuses it."""
+    # Imported here: channel_engine lives with the scripts, which are on sys.path once
+    # the app (or a test) has set it up — not necessarily when this module is imported.
+    import channel_engine
+    run = channel_engine.run_server(config)
+    kept: list = []
+    try:
+        with open(DATA_DIR / "channels.json", encoding="utf-8") as f:
+            record = json.load(f)
+        channels = record.get("channels", []) if isinstance(record, dict) else record
+        for ch in channels if isinstance(channels, list) else []:
+            if (isinstance(ch, dict) and isinstance(ch.get("number"), int)
+                    and channel_engine.channel_server(ch) != run):
+                kept.append(ch["number"])
+    except (OSError, ValueError):
+        kept = []
+    # Plus channels a CLI AI import parked in the sidecar (none in Docker / Plex-only).
+    try:
+        parked = channel_engine.read_kept_sidecar(str(DATA_DIR / "channels.json"))
+    except channel_engine.ChannelEngineError:
+        parked = []
+    kept += sorted(channel_engine.numbers_in_use(channel_engine.channels_to_keep(parked, run))
+                   - set(kept))
+    return {"servers": channel_engine.configured_servers(config), "run_server": run,
+            "kept_channel_numbers": sorted(kept)}
+
+
 @router.get("/config/status")
 def config_status():
     config = load_config()
@@ -186,4 +243,7 @@ def config_status():
         "configured": bool(config.get("tunarr_url") and has_plex),
         "has_tmdb": bool(config.get("tmdb_api_key")),
         "has_auth": bool(config.get("auth_username") and config.get("auth_password")),
+        # servers / run_server / kept_channel_numbers: the Run page names the server in
+        # its Nuke wording when both are set up or another server's channels are kept.
+        **_server_status(config),
     }

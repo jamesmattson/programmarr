@@ -10,7 +10,8 @@ This file provides guidance to Claude Code when working with this repository.
 
 ## What This Is
 
-A Python 3 pipeline + web app that exports a Plex library, **composes curated themed
+A Python 3 pipeline + web app that exports a Plex library (or a Jellyfin library, through
+Tunarr — see Media Servers), **composes curated themed
 virtual TV channels** in a deterministic Planner (with an optional AI layer on top),
 and deploys them to [Tunarr](https://github.com/chrisbenincasa/tunarr). Channels can
 be marked **live** to auto-update as the library grows.
@@ -63,7 +64,7 @@ data/             Bind-mounted volume — config.json, channels.json, plex_libra
 - **Dashboard** shows an EPG guide grid (fetched via `GET /api/guide` → Tunarr XMLTV). Clicking a channel navigates to its editor.
 - **Channels page** lists channels from the live Tunarr API (`GET /api/tunarr/channels`); clicking a row fetches the full `channels.json` entry and opens the editor. Channels in Tunarr with no `channels.json` entry show as **"Not managed by Programmarr"** (read-only orphans).
 - **Save and Apply** (`POST /api/channels/{number}/apply`) saves a channel edit to `channels.json` and pushes it to Tunarr in place — preserving the Tunarr id and Plex DVR mapping. This is the Channels-page equivalent of the scheduler's per-channel update, but available for any channel (not just live ones).
-- **Library cache** (`backend/library_cache.py`): the editor's Add box (`GET /api/library/lookup`) and channel review (`GET /api/channels/{n}/review`) read the Tunarr library index from a 5-minute in-process cache instead of rescanning every library per request. The lock is held only to read, to register or join a scan, and to store — **never during the scan**. Scans are **single-flight**: a miss while a scan is running waits for that scan instead of starting a second full scan of Tunarr (owner rule: don't stall Tunarr); a failed scan fails its waiters, stores nothing, and the next call scans again. `invalidate()` bumps a generation counter so a scan already running can't store stale data after a clear; callers already waiting still get that scan's result, and a caller arriving after the clear waits for it to finish and then scans fresh. It is cleared — in a `finally`, so a browser disconnect or an error can't skip it — after an Apply that reached Tunarr, the surgical deploy, any `create.py` deploy (`_locked_stream` with tag `deploy`, before the client sees `done`), and a scheduler cycle that applied a change (even if a later channel then failed). It is not keyed by Tunarr URL. Deploy paths themselves never read it — they always build a fresh index.
+- **Library cache** (`backend/library_cache.py`): the editor's Add box (`GET /api/library/lookup`) and channel review (`GET /api/channels/{n}/review`) read the Tunarr library index from a 5-minute in-process cache instead of rescanning every library per request. The lock is held only to read, to register or join a scan, and to store — **never during the scan**. Scans are **single-flight**: a miss while a scan is running waits for that scan instead of starting a second full scan of Tunarr (owner rule: don't stall Tunarr); a failed scan fails its waiters, stores nothing, and the next call scans again. `invalidate()` bumps a generation counter so a scan already running can't store stale data after a clear; callers already waiting still get that scan's result, and a caller arriving after the clear waits for it to finish and then scans fresh. Single-flight state is kept **per server** (`server` arg; Plex is the default); `invalidate()` clears every server. It is cleared — in a `finally`, so a browser disconnect or an error can't skip it — after an Apply that reached Tunarr, the surgical deploy, any `create.py` deploy (`_locked_stream` with tag `deploy`, before the client sees `done`), and a scheduler cycle that applied a change (even if a later channel then failed). It is not keyed by Tunarr URL. Deploy paths themselves never read it — they always build a fresh index.
 - `asyncio.WindowsProactorEventLoopPolicy` is set at startup in `main.py` — **required** on Windows for `asyncio.create_subprocess_exec`; no-op on Linux/Docker. (This is the one place it's stated; don't duplicate it.)
 - **Deferred (Tier 3):** drag-to-reorder channels, autocomplete from plex_library.csv, inline Plex validation.
 
@@ -115,7 +116,8 @@ Each test seeds a temp `DATA_DIR` with a synthetic `plex_library.csv` (the `seed
 **Plex snapshots** (`test_plex_snapshots.py` for the CLI scripts, `test_plex_snapshots_app.py` for
 the web routes + scheduler; the Plex rule for #36): a Jellyfin/Emby PR must pass them **unchanged**.
 Rewrite with `pytest --update-snapshots` only for an intended Plex output change, and call it out in
-the PR. How they work: the files' docstrings.
+the PR. How they work: the files' docstrings. `test_startup_no_rewrite.py` pins that app startup
+leaves untagged channels byte-identical.
 
 **Environments:** **localhost:7979** = local Docker before pushing. **TrueNAS** = production,
 runs `ghcr.io/jamesmattson/programmarr:latest` with Watchtower (`:latest` moves only when
@@ -150,6 +152,10 @@ All config lives in `config.json` (gitignored — in `data/` for Docker, project
 See `config.json.example` for the full shape. Keys:
 
 - `tunarr_url`, `plex_url`, `plex_token` — required connection settings.
+- `jellyfin_url`, `jellyfin_api_key` — optional; both set = Jellyfin is set up
+  (`channel_engine.configured_servers`). No Settings field yet — hand-edit `config.json`. The key
+  is masked in `GET /api/config`; a save that changes or clears the URL drops the saved key unless
+  a new one is sent (same rule as the other secrets).
 - `tmdb_api_key` — optional; used by `fetch_images.py` for verified TMDB logo lookups.
   Without it, every channel gets a generated badge instead (icons still work). Free key at
   https://www.themoviedb.org/settings/api
@@ -170,12 +176,12 @@ Each script's role and the gotcha worth knowing. Flags and exact behavior live i
 and the code — don't restate them here.
 
 - **`programmarr.py`** — CLI entry point. Flat menu (AI / No-AI / Collections / images / sync / quit). Walks first-run config setup, **always probes before deploying**, and pre-deploy asks whether to wipe-and-rebuild or preserve channels below a number (so manual/lower channels and their custom images survive). Accepts JSONL or bare-array LLM output and normalizes to the internal `{"channels":[...]}` dict.
-- **`export.py`** — pulls full metadata from the Plex API. Includes **studio** + top-3 billed **actors** plus **Country / Mood / Style** tags (all from the `/all` response, via `_join_tags`) which power the Planner's entity/country/mood/style channels. Auto-detects all movie+TV sections (or scope with `--movie-sections`/`--tv-sections`); cross-references Tunarr to flag unsynced content. Output: `plex_library.csv` + `export_summary.json`.
+- **`export.py`** — pulls full metadata from the Plex API. Includes **studio** + top-3 billed **actors** plus **Country / Mood / Style** tags (all from the `/all` response, via `_join_tags`) which power the Planner's entity/country/mood/style channels. Auto-detects all movie+TV sections (or scope with `--movie-sections`/`--tv-sections`); cross-references Tunarr to flag unsynced content. Output: `plex_library.csv` + `export_summary.json`. `--server jellyfin` builds `plex_library.csv` from Tunarr's Jellyfin libraries (Country/Mood/Style empty) and records `"server"` in `export_summary.json`; a Plex export never reads Tunarr's Jellyfin sources.
 - **`generate_no_ai.py`** — builds a starter `channels.json` from CSV metadata (decade + genre movie channels, 50+ episode TV marathons; placeholders for franchise/specialty). Numbers channels sequentially using `channel_blocks.assign_numbers` + `channel_blocks.resolve_order`; `--order KEY,KEY,…` overrides category order; `--start N` sets the first number.
 - **`channel_blocks.py`** — shared, **pure, importable** channel-numbering logic (no `config.json`/argv). `assign_numbers(order, counts, start)` packs categories tight sequentially; `resolve_order(configured)` validates/fills the configured order against `CANONICAL_ORDER`. Single source of truth for compose, the LLM prompt, and `generate_no_ai`. **Must stay in the Dockerfile `COPY` line.**
 - **`generate_from_collections.py`** — one channel per Plex collection via `{"collection":"Name"}`. Manages the collection block (default ch 80+): keeps everything below `--base`, regenerates from `--base` up. Re-run any time Kometa changes collections.
-- **`channel_engine.py`** — shared, **pure, importable** resolution engine (no `config.json`/argv/`sys.exit`), so it's safe to import into the long-lived FastAPI process. Holds the resolution helpers, franchise `match_titles` (word-boundary), and the in-place live-channel updaters (`read_channel_programming`, `update_channel_in_place`). Imported by `create.py` at runtime and in-process by `recipes_router.py` — **must stay in the Dockerfile `COPY` line**. `build_library_index` indexes **all** enabled movie and shows libraries (not just the first — a Plex server can expose several, e.g. `TV Shows` + `Cartoons`), and indexes a show that appears in more than one library **once**, preferring the copy with the most playable (non-`missing`) episodes so a dead duplicate can't shadow the real one or inflate the live-diff into churn. The same scan also builds an **id index** keyed by each item's own ids — TMDB, Plex (namespaced by media source, since two servers can reuse a ratingKey) and Tunarr — so two things sharing a title (the two *Aladdin*s, *The Office* US/UK) never collapse into one. The result still unpacks as `movie_map, show_map`; read the id index with `library_id_index(result)`, which returns `None` (title-only matching) for a plain 2-tuple, e.g. a test double. `resolve_by_ids` finds a saved entry by its ids in priority order, heals from a spare id when the first went stale, falls back to title + year only when that names exactly one item, and otherwise reports `missing`/`ambiguous` — it never guesses. "Other Videos" libraries are not read. Tunarr auth lives here as module state (`set_tunarr_auth` / `set_tunarr_auth_from_config` / `tunarr_headers`) rather than a parameter on ~20 functions — callers pass the values in, so the no-`config.json` rule still holds; **every** caller that loads a config must call `set_tunarr_auth_from_config(cfg)` before hitting Tunarr. `build_library_index` distinguishes a **failed** library fetch from an **empty** one: all libraries failing raises rather than returning an empty index (which would otherwise deploy channels with no content); a partial failure warns and continues. Library reads go through `get_library_programs`, which handles both Tunarr's old bare-list response and the paged `{total, result}` one (Tunarr #2423, 2026.11) and returns `None` rather than a partial library if any page fails — **never call `/media-libraries/{id}/programs` directly**.
-- **`create.py`** — thin CLI wrapper around `channel_engine`. Reads `channels.json`, indexes the Tunarr library (case-insensitive exact title match), and deploys (delete-then-create; `--from N` scopes, `--protect N1,N2` preserves specific channels). Builds 30-day rolling random schedules (no dead air). The delete/recreate path is **initial-deploy only** — never for live channels. Before any destructive delete it writes a timestamped **gzipped** `tunarr_backup_*.json.gz` (channel + raw `/programming` payload, last **3** kept) — the only way back from a wipe of a lineup Programmarr didn't create. Probe runs never write one. **Measured on a real 156-channel Tunarr: 151 MB raw, 12 MB gzipped, ~20s** — that measurement is why it's compressed and why retention is 3, not 10; don't raise either without re-measuring.
+- **`channel_engine.py`** — shared, **pure, importable** resolution engine (no `config.json`/argv/`sys.exit`), so it's safe to import into the long-lived FastAPI process. Holds the resolution helpers, franchise `match_titles` (word-boundary), and the in-place live-channel updaters (`read_channel_programming`, `update_channel_in_place`). Imported by `create.py` at runtime and in-process by `recipes_router.py` — **must stay in the Dockerfile `COPY` line**. `build_library_index` indexes **all** enabled movie and shows libraries (not just the first — a Plex server can expose several, e.g. `TV Shows` + `Cartoons`), and indexes a show that appears in more than one library **once**, preferring the copy with the most playable (non-`missing`) episodes so a dead duplicate can't shadow the real one or inflate the live-diff into churn. The same scan also builds an **id index** keyed by each item's own ids — TMDB, Plex (namespaced by media source, since two servers can reuse a ratingKey) and Tunarr — so two things sharing a title (the two *Aladdin*s, *The Office* US/UK) never collapse into one. The result still unpacks as `movie_map, show_map`; read the id index with `library_id_index(result)`, which returns `None` (title-only matching) for a plain 2-tuple, e.g. a test double. `resolve_by_ids` finds a saved entry by its ids in priority order, heals from a spare id when the first went stale, falls back to title + year only when that names exactly one item, and otherwise reports `missing`/`ambiguous` — it never guesses. "Other Videos" libraries are not read. `build_library_index(url, server=None)` reads **one** server's sources (None = Plex, the same calls as before) and never mixes servers; `build_index_for_server` refuses a server that isn't set up before any library read. Jellyfin items carry tmdb/imdb/jellyfin/tunarr ids. `run_server`, `channel_server` and `tag_channels` live here too (see Media Servers). Tunarr auth lives here as module state (`set_tunarr_auth` / `set_tunarr_auth_from_config` / `tunarr_headers`) rather than a parameter on ~20 functions — callers pass the values in, so the no-`config.json` rule still holds; **every** caller that loads a config must call `set_tunarr_auth_from_config(cfg)` before hitting Tunarr. `build_library_index` distinguishes a **failed** library fetch from an **empty** one: all libraries failing raises rather than returning an empty index (which would otherwise deploy channels with no content); a partial failure warns and continues. Library reads go through `get_library_programs`, which handles both Tunarr's old bare-list response and the paged `{total, result}` one (Tunarr #2423, 2026.11) and returns `None` rather than a partial library if any page fails — **never call `/media-libraries/{id}/programs` directly**.
+- **`create.py`** — thin CLI wrapper around `channel_engine`. Reads `channels.json`, indexes the Tunarr library (case-insensitive exact title match), and deploys (delete-then-create; `--from N` scopes, `--protect N1,N2` preserves specific channels). Builds one index per server its channels need, all before any delete or create; a missing source stops it with nothing deleted. Builds 30-day rolling random schedules (no dead air). The delete/recreate path is **initial-deploy only** — never for live channels. Before any destructive delete it writes a timestamped **gzipped** `tunarr_backup_*.json.gz` (channel + raw `/programming` payload, last **3** kept) — the only way back from a wipe of a lineup Programmarr didn't create. Probe runs never write one. **Measured on a real 156-channel Tunarr: 151 MB raw, 12 MB gzipped, ~20s** — that measurement is why it's compressed and why retention is 3, not 10; don't raise either without re-measuring.
 - **`fetch_images.py`** — sets every channel's Tunarr icon. Verified TMDB logos for
   solo-title/marathon/franchise/network/studio channels (the result's name must match the
   query after normalization — never `results[0]`); generated badge art for every other kind
@@ -296,6 +302,9 @@ and must stay in sync with Tunarr. Two rules:
      place; they are always written together.
 
 **Surgical deploy invariants (Add/Edit mode — never relax these):**
+- **Split by server first:** `classify_channels` sees only the draft's server's deployed channels
+  and that server's `managed_names`; the other server's channels are carried through untouched,
+  so a same-named channel of the other server is a *create* (see Media Servers).
 - `classify_channels(desired, deployed, prior_managed)` in `channel_engine.py` is the pure,
   testable diff function. Signature:
   `(desired: list[dict], deployed: list[dict], prior_managed: set[str] | None) -> dict`
@@ -306,7 +315,7 @@ and must stay in sync with Tunarr. Two rules:
   `prior_managed` (hand-authored on the Channels page, never built by the planner) go to
   the `foreign` bucket and are **never auto-deleted, created, or updated** by a surgical
   deploy. `channels.json` always includes foreign channels in its output.
-- `managed_names` is written into `planner_state.json` on every successful deploy — both the
+- `managed_names` is written into the run's server's planner-state file on every successful deploy — both the
   surgical path and `_reconcile_channels_json` (the nuke/deploy-selective path). Bootstrapping:
   if `managed_names` is absent, `prior_managed` is empty → nothing is deleted (safe default).
 - A changed **live** channel always lands in `update` (update-in-place) — its Tunarr id and
@@ -348,6 +357,37 @@ Tunarr lineup in strict release order (show runs air at their premiere position;
 padding is a no-op there). Absent = today's shuffle behavior. Live franchise channels compose
 with interleaved/4 by default; editable per channel in the Channels editor.
 
+## Media Servers (Plex + Jellyfin, #36)
+
+- **The tag.** A channel's `server` is `"jellyfin"` or absent. **Absent = Plex, always** — never
+  written as `"plex"`, and nothing rewrites saved files at startup (`test_startup_no_rewrite.py`).
+  Every writer tags non-Plex channels (compose, validate, `generate_no_ai.py`, the CLI's LLM
+  import); collection channels stay untagged Plex.
+- **One server per run.** `channel_engine.run_server`: an explicit request (API `server`, CLI
+  `--server`) wins if that server is set up; otherwise Jellyfin when it's the only one set up;
+  otherwise Plex. Compose and validate follow the last export's server (`export_summary.json`);
+  a request that contradicts it, or an export whose server is no longer set up, is a 400.
+- A Jellyfin draft carries a top-level `"server": "jellyfin"`; it **never reaches channels.json**.
+- **Planner memory is per server:** `planner_state.json` (Plex), `planner_state.jellyfin.json`
+  (Jellyfin), `managed_names` included.
+- **Deploys are for the draft's server** — web and CLI alike (the CLI's generators and
+  `programmarr.py` keep the other server's channels via `channel_engine.channels_to_keep`;
+  `create.py` run by hand deploys exactly the file it's given). The other server's channels are
+  never created, updated or deleted. During a CLI AI paste they're parked in
+  `channels.kept.json` (gitignored) so an aborted or failed paste can't lose them; every keep
+  decision, web routes included, merges it until a successful write settles it. Nuke **always**
+  protects them via `--protect` — judged by their channels.json tags, not config, so they
+  survive that server being removed from config — and numbering steps over them
+  (`channel_blocks.assign_numbers(skip=…)`).
+- **Deploys refuse before anything runs** on an unreadable channels.json or
+  `channels.kept.json`, a mixed draft (channels of a server other than the draft's), or a new
+  channel taking another server's number — status codes in [`docs/api.md`](docs/api.md).
+- **Resolution is per server.** The scheduler, surgical updates and `create.py` build one index
+  per server. The scheduler and surgical updates skip a server whose index fails, leaving its
+  channels untouched; `create.py` stops before any change. The editor lookup takes
+  `?server=`, the recipes preview `server`. `{"collection": …}` refs on Jellyfin channels are
+  skipped with a warning.
+
 ## API Endpoints
 
 All endpoint tables — **Pipeline**, **Recipe**, **Tunarr**, **TMDB**, **Plex** — live in
@@ -364,13 +404,15 @@ AI" toggle is on; Collections only if opted in.
 
 **Durable rules (these outlive any refactor of the step components):**
 - **Deploy mode is a binary chosen on the Setup screen:**
-  - **🧨 Nuke** — wipe all managed channels, numbers from 1. Uses the `deploy-selective` path
+  - **🧨 Nuke** — wipe all managed channels of the run's server (the other server's are kept),
+    numbers from 1. Uses the `deploy-selective` path
     (create.py wipe+rebuild). **Nuke only affects deploy behavior — it does NOT reset Planner picks.**
   - **✏️ Add/Edit** — keep existing channels, numbers continue above the highest existing managed
     channel + 1 (no rounding). Uses the surgical diff deploy path. Defaults to Edit when channels
     exist.
   - An **Advanced** disclosure under Edit mode lets a power user force-wipe specific channels.
-- **Planner picks are always sticky** (`data/planner_state.json`):
+- **Planner picks are always sticky** (`data/planner_state.json`; Jellyfin runs use
+  `planner_state.jellyfin.json`):
   - **Saved on every change** via a debounced (~500ms) PUT in `PlannerStep` (guarded by
     `restoredRef` so the first-mount restore never overwrites the file).
   - **Restored on every Planner mount** (both Nuke and Edit modes) — `isEdit` gate removed.
