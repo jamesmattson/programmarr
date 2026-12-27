@@ -273,3 +273,12 @@ def test_connection_test_never_sends_the_saved_tunarr_login(client, outbound, mo
     expected = ["Basic " + base64.b64encode(":".join(typed).encode()).decode()] if any(typed) else []
     assert auth == expected
     channel_engine.set_tunarr_auth()
+
+
+@pytest.mark.parametrize("token", ["PLEX-SECRET\n", "PLEX\nSECRET"])
+def test_status_checks_never_return_a_token_with_a_line_break(client, tmp_path, token):
+    """http.client's "Invalid header value" error repeats the value; /api/status returned it."""
+    (tmp_path / "config.json").write_text(json.dumps(
+        {"plex_url": "http://127.0.0.1:1", "plex_token": token}))
+    blob = json.dumps([sr.get_status(), sr.check_plex("http://127.0.0.1:1", token)])
+    assert "Invalid header" not in blob and "SECRET" not in blob

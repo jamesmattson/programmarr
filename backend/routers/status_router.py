@@ -118,7 +118,7 @@ def check_plex(url: str, token: str) -> dict:
         return {"ok": False, "error": "No Plex token given"}
     # /library/sections proves we can read the library, which is what Programmarr
     # actually needs — a bare / accepts any token.
-    result = {**probe(f"{url}/library/sections", headers={"X-Plex-Token": token}), "url": url}
+    result = {**probe(f"{url}/library/sections", headers=channel_engine.plex_headers(token)), "url": url}
 
     if result.get("ok"):
         # Many self-hosted Plex servers have "Allow unauthenticated access on the
@@ -156,7 +156,7 @@ def get_status():
             # the issue template asks for it.
             tr["version"] = channel_engine.get_tunarr_version(tunarr)
     if plex and token:
-        pr = {**probe(f"{plex}/", headers={"X-Plex-Token": token}), "url": plex}
+        pr = {**probe(f"{plex}/", headers=channel_engine.plex_headers(token)), "url": plex}
 
     return {"tunarr": tr, "plex": pr}
 

@@ -39,9 +39,10 @@ SHUFFLE_MAP = {
 
 def plex_headers(token, extra=None):
     """Headers for any Plex request. The token goes here, never in the URL: urllib
-    repeats the URL in its error text, which reaches logs and API responses. strip()
-    because a pasted line break would make the header's own error repeat the token."""
-    return {"Accept": "application/json", "X-Plex-Token": (token or "").strip(), **(extra or {})}
+    repeats the URL in its error text, which reaches logs and API responses. Whitespace
+    goes because a pasted line break would make the header's own error repeat the token."""
+    return {"Accept": "application/json", "X-Plex-Token": "".join((token or "").split()),
+            **(extra or {})}
 
 
 def plex_get(base_url, token, path, timeout=60):
