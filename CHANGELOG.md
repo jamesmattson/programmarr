@@ -6,6 +6,20 @@ All notable changes to Programmarr are documented here. This project follows
 
 ## [Unreleased]
 
+### Security
+
+- **The Plex token is no longer sent in web addresses.** A crafted request to the collection
+  poster address could return an error containing the saved Plex token, and the same kind of
+  error could write it to the logs. The token now travels in a request header everywhere, and
+  the poster address accepts only numeric ids. Reported by Fatman032.
+- **Testing a connection can no longer send the saved Tunarr login to the address being
+  tested.** The test shared its login with other requests running at the same moment.
+  Reported by Fatman032.
+
+### Fixed
+
+- **Saving a channel in the editor keeps its pinned icon** (#48).
+
 ## [0.9.2] — 2026-11-30
 
 ### Fixed
