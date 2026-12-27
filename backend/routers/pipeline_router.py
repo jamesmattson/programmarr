@@ -75,9 +75,7 @@ def _load_config() -> dict:
 
 
 def _plex_get(base_url: str, token: str, path: str, timeout: int = 30):
-    sep = "&" if "?" in path else "?"
-    url = f"{base_url}{path}{sep}X-Plex-Token={token}"
-    req = urllib.request.Request(url, headers={"Accept": "application/json"})
+    req = urllib.request.Request(base_url + path, headers=channel_engine.plex_headers(token))
     with urllib.request.urlopen(req, timeout=timeout) as r:
         return json.loads(r.read())
 
@@ -2748,21 +2746,23 @@ def list_collections():
 
 
 @router.get("/pipeline/collections/{collection_id}/poster")
-def collection_poster(collection_id: str):
+def collection_poster(collection_id: int):
     cfg = _load_config()
     plex_url = cfg.get("plex_url", "").rstrip("/")
     plex_token = cfg.get("plex_token", "")
     if not plex_url or not plex_token:
         raise HTTPException(400, "Plex not configured")
-    url = f"{plex_url}/library/metadata/{collection_id}/thumb?X-Plex-Token={plex_token}"
     try:
-        req = urllib.request.Request(url)
+        req = urllib.request.Request(
+            f"{plex_url}/library/metadata/{collection_id}/thumb",
+            headers=channel_engine.plex_headers(plex_token, {"Accept": "*/*"}))
         with urllib.request.urlopen(req, timeout=10) as r:
             content = r.read()
             content_type = r.headers.get("Content-Type", "image/jpeg")
         return Response(content=content, media_type=content_type)
-    except Exception as e:
-        raise HTTPException(502, f"Could not fetch poster: {e}")
+    except Exception:
+        # No exception text here: it can repeat the request, token included.
+        raise HTTPException(502, "Could not fetch the poster from Plex")
 
 
 @router.post("/pipeline/collections/apply")

@@ -38,8 +38,7 @@ def load_config():
 # ── HTTP helpers ────────────────────────────────────────────────────────────────
 
 def plex_get(plex_url, token, path):
-    url = f"{plex_url}{path}?X-Plex-Token={token}"
-    req = urllib.request.Request(url, headers={"Accept": "application/json"})
+    req = urllib.request.Request(plex_url + path, headers=channel_engine.plex_headers(token))
     try:
         with urllib.request.urlopen(req, timeout=10) as r:
             return json.loads(r.read())
@@ -53,11 +52,10 @@ def plex_get(plex_url, token, path):
 
 
 def plex_put(plex_url, token, path, data):
-    url = f"{plex_url}{path}?X-Plex-Token={token}"
     body = urllib.parse.urlencode(data).encode()
-    req = urllib.request.Request(url, data=body, method="PUT",
-        headers={"Accept": "application/json",
-                 "Content-Type": "application/x-www-form-urlencoded"})
+    req = urllib.request.Request(plex_url + path, data=body, method="PUT",
+        headers=channel_engine.plex_headers(
+            token, {"Content-Type": "application/x-www-form-urlencoded"}))
     try:
         with urllib.request.urlopen(req, timeout=10) as r:
             raw = r.read()

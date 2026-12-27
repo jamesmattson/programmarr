@@ -60,9 +60,7 @@ def _get_plex_servers(cfg):
 # ── HTTP helpers ───────────────────────────────────────────────────────────────
 
 def plex_get(base_url, token, path, timeout=60):
-    sep = "&" if "?" in path else "?"
-    url = base_url + path + sep + f"X-Plex-Token={token}"
-    req = urllib.request.Request(url, headers={"Accept": "application/json"})
+    req = urllib.request.Request(base_url + path, headers=channel_engine.plex_headers(token))
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
             return json.loads(r.read())

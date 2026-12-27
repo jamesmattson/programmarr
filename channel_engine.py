@@ -37,10 +37,16 @@ SHUFFLE_MAP = {
 
 # ── HTTP helpers ───────────────────────────────────────────────────────────────
 
+def plex_headers(token, extra=None):
+    """Headers for any Plex request. The token goes here, never in the URL: urllib
+    repeats the URL in its error text, which reaches logs and API responses. Whitespace
+    goes because a pasted line break would make the header's own error repeat the token."""
+    return {"Accept": "application/json", "X-Plex-Token": "".join((token or "").split()),
+            **(extra or {})}
+
+
 def plex_get(base_url, token, path, timeout=60):
-    sep = "&" if "?" in path else "?"
-    url = base_url + path + sep + f"X-Plex-Token={token}"
-    req = urllib.request.Request(url, headers={"Accept": "application/json"})
+    req = urllib.request.Request(base_url + path, headers=plex_headers(token))
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
             return json.loads(r.read())
@@ -62,14 +68,16 @@ def plex_get(base_url, token, path, timeout=60):
 _TUNARR_AUTH = None
 
 
+def _basic_auth(username, password):
+    if not (username or password):
+        return None
+    return "Basic " + base64.b64encode(f"{username}:{password}".encode()).decode()
+
+
 def set_tunarr_auth(username="", password=""):
     """Set (or clear, with blanks) the basic-auth credential for Tunarr calls."""
     global _TUNARR_AUTH
-    if username or password:
-        raw = f"{username}:{password}".encode()
-        _TUNARR_AUTH = "Basic " + base64.b64encode(raw).decode()
-    else:
-        _TUNARR_AUTH = None
+    _TUNARR_AUTH = _basic_auth(username, password)
 
 
 def set_tunarr_auth_from_config(cfg):
@@ -77,15 +85,19 @@ def set_tunarr_auth_from_config(cfg):
     set_tunarr_auth(cfg.get("tunarr_username", ""), cfg.get("tunarr_password", ""))
 
 
-def tunarr_headers(extra=None):
+def tunarr_headers(extra=None, login=None):
     """Standard headers for any Tunarr request, including auth when configured.
 
     Every module that talks to Tunarr (engine, export, icons, status routes)
     goes through this so enabling auth can't half-work.
+
+    login=(username, password) uses exactly that login (blanks = none) and never the
+    saved one — for testing a typed URL, which may not be the saved Tunarr.
     """
     headers = {"Accept": "application/json", "User-Agent": "Programmarr"}
-    if _TUNARR_AUTH:
-        headers["Authorization"] = _TUNARR_AUTH
+    auth = _TUNARR_AUTH if login is None else _basic_auth(*login)
+    if auth:
+        headers["Authorization"] = auth
     if extra:
         headers.update(extra)
     return headers
