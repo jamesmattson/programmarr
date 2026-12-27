@@ -6,19 +6,31 @@ All notable changes to Programmarr are documented here. This project follows
 
 ## [Unreleased]
 
+## [0.9.3] — 2026-12-27
+
 ### Security
+
+Reported privately by @Fatman032. If anyone you don't fully trust could reach port 7979,
+upgrade, then reset your Plex token (and Tunarr password, if you set one) and delete the old
+files in `data/logs/`.
 
 - **The Plex token is no longer sent in web addresses.** A crafted request to the collection
   poster address could return an error containing the saved Plex token, and the same kind of
   error could write it to the logs. The token now travels in a request header everywhere, and
-  the poster address accepts only numeric ids. Reported by Fatman032.
+  the poster address accepts only numeric ids.
+- **The status check can no longer return a Plex token** that was saved with a line break in it.
 - **Testing a connection can no longer send the saved Tunarr login to the address being
   tested.** The test shared its login with other requests running at the same moment.
-  Reported by Fatman032.
 
 ### Fixed
 
 - **Saving a channel in the editor keeps its pinned icon** (#48).
+
+### Known issues
+
+- **Channels with movies are created empty on Tunarr 2026.10.4 and later** (#49). Not fixed in
+  this release. A deploy removes the old channels first, so hold off on deploying movie
+  channels on those Tunarr versions until the fix is out.
 
 ## [0.9.2] — 2026-11-30
 
