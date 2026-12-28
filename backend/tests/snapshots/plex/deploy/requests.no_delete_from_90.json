@@ -59,6 +59,23 @@
     },
     {
       "body": {
+        "name": "Fargo (movie) [Programmarr 7ac1b8d7010b]",
+        "programs": [
+          {
+            "duration": 5700000,
+            "id": "tunarr-movie-1155",
+            "type": "content"
+          }
+        ],
+        "syncExternalPlaylistId": null,
+        "syncMediaSourceId": null,
+        "syncMediaSourceType": null
+      },
+      "method": "POST",
+      "url": "http://tunarr.test:8000/api/custom-shows"
+    },
+    {
+      "body": {
         "programs": [
           "tunarr-movie-1155"
         ],
@@ -71,9 +88,10 @@
           "slots": [
             {
               "cooldownMs": 0,
+              "customShowId": "c0000000-0000-4000-8000-000000000001",
               "id": "00000000-0000-0000-0000-000000000002",
-              "order": "chronological",
-              "type": "movie",
+              "order": "next",
+              "type": "custom-show",
               "weight": 1
             }
           ],
@@ -295,6 +313,43 @@
     },
     {
       "body": {
+        "name": "Action Classics [Programmarr 0d25a51a47b7]",
+        "programs": [
+          {
+            "duration": 7500000,
+            "id": "tunarr-movie-1026",
+            "type": "content"
+          },
+          {
+            "duration": 7800000,
+            "id": "tunarr-movie-1027",
+            "type": "content"
+          },
+          {
+            "duration": 5700000,
+            "id": "tunarr-movie-1029",
+            "type": "content"
+          },
+          {
+            "duration": 6900000,
+            "id": "tunarr-movie-1033",
+            "type": "content"
+          },
+          {
+            "duration": 5700000,
+            "id": "tunarr-movie-1155",
+            "type": "content"
+          }
+        ],
+        "syncExternalPlaylistId": null,
+        "syncMediaSourceId": null,
+        "syncMediaSourceType": null
+      },
+      "method": "POST",
+      "url": "http://tunarr.test:8000/api/custom-shows"
+    },
+    {
+      "body": {
         "programs": [
           "tunarr-movie-1029",
           "tunarr-movie-1026",
@@ -323,9 +378,10 @@
             },
             {
               "cooldownMs": 0,
+              "customShowId": "c0000000-0000-4000-8000-000000000002",
               "id": "00000000-0000-0000-0000-000000000009",
               "order": "shuffle",
-              "type": "movie",
+              "type": "custom-show",
               "weight": 1
             }
           ],
@@ -387,6 +443,23 @@
     },
     {
       "body": {
+        "name": "Partly Synced [Programmarr 39d3159fe171]",
+        "programs": [
+          {
+            "duration": 7800000,
+            "id": "tunarr-movie-1036",
+            "type": "content"
+          }
+        ],
+        "syncExternalPlaylistId": null,
+        "syncMediaSourceId": null,
+        "syncMediaSourceType": null
+      },
+      "method": "POST",
+      "url": "http://tunarr.test:8000/api/custom-shows"
+    },
+    {
+      "body": {
         "programs": [
           "tunarr-movie-1036"
         ],
@@ -399,9 +472,10 @@
           "slots": [
             {
               "cooldownMs": 0,
+              "customShowId": "c0000000-0000-4000-8000-000000000003",
               "id": "00000000-0000-0000-0000-00000000000b",
               "order": "shuffle",
-              "type": "movie",
+              "type": "custom-show",
               "weight": 1
             }
           ],
@@ -463,6 +537,28 @@
     },
     {
       "body": {
+        "name": "Mad Max Saga [Programmarr 2834148914b1]",
+        "programs": [
+          {
+            "duration": 6000000,
+            "id": "tunarr-movie-1021",
+            "type": "content"
+          },
+          {
+            "duration": 6300000,
+            "id": "tunarr-movie-1040",
+            "type": "content"
+          }
+        ],
+        "syncExternalPlaylistId": null,
+        "syncMediaSourceId": null,
+        "syncMediaSourceType": null
+      },
+      "method": "POST",
+      "url": "http://tunarr.test:8000/api/custom-shows"
+    },
+    {
+      "body": {
         "programs": [
           "tunarr-movie-1021",
           "tunarr-movie-1040"
@@ -476,9 +572,10 @@
           "slots": [
             {
               "cooldownMs": 0,
+              "customShowId": "c0000000-0000-4000-8000-000000000004",
               "id": "00000000-0000-0000-0000-00000000000d",
-              "order": "chronological",
-              "type": "movie",
+              "order": "next",
+              "type": "custom-show",
               "weight": 1
             }
           ],
@@ -638,6 +735,28 @@
     },
     {
       "body": {
+        "name": "Interleaved [Programmarr c491e0abab48]",
+        "programs": [
+          {
+            "duration": 7500000,
+            "id": "tunarr-movie-1026",
+            "type": "content"
+          },
+          {
+            "duration": 5700000,
+            "id": "tunarr-movie-1029",
+            "type": "content"
+          }
+        ],
+        "syncExternalPlaylistId": null,
+        "syncMediaSourceId": null,
+        "syncMediaSourceType": null
+      },
+      "method": "POST",
+      "url": "http://tunarr.test:8000/api/custom-shows"
+    },
+    {
+      "body": {
         "programs": [
           "tunarr-ep-1125-1",
           "tunarr-ep-1125-2",
@@ -663,9 +782,10 @@
             },
             {
               "cooldownMs": 0,
+              "customShowId": "c0000000-0000-4000-8000-000000000005",
               "id": "00000000-0000-0000-0000-000000000013",
-              "order": "chronological",
-              "type": "movie",
+              "order": "next",
+              "type": "custom-show",
               "weight": 1
             }
           ],
@@ -811,6 +931,23 @@
     },
     {
       "body": {
+        "name": "Pinned Die Hard [Programmarr ba364e03143b]",
+        "programs": [
+          {
+            "duration": 5700000,
+            "id": "tunarr-movie-1029",
+            "type": "content"
+          }
+        ],
+        "syncExternalPlaylistId": null,
+        "syncMediaSourceId": null,
+        "syncMediaSourceType": null
+      },
+      "method": "POST",
+      "url": "http://tunarr.test:8000/api/custom-shows"
+    },
+    {
+      "body": {
         "programs": [
           "tunarr-movie-1029"
         ],
@@ -823,9 +960,10 @@
           "slots": [
             {
               "cooldownMs": 0,
+              "customShowId": "c0000000-0000-4000-8000-000000000006",
               "id": "00000000-0000-0000-0000-000000000016",
-              "order": "chronological",
-              "type": "movie",
+              "order": "next",
+              "type": "custom-show",
               "weight": 1
             }
           ],

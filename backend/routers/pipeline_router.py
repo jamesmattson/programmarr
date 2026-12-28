@@ -2645,6 +2645,10 @@ async def run_surgical_deploy():
                     if not create_ok:
                         errors.append("create.py failed for new channels")
 
+                # Tunarr keeps a deleted channel's custom show; clear those out.
+                if diff["delete"]:
+                    await asyncio.to_thread(channel_engine.sweep_custom_shows, tunarr_url)
+
                 # ── 4. Write channels.json — merge all buckets ────────────────────
                 # The new channels.json contains:
                 #   • all desired channels (create + update + unchanged — from the draft)

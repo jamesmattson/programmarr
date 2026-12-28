@@ -389,6 +389,158 @@
     },
     {
       "body": {
+        "name": "Comedy Movies [Programmarr a86578ff8fac]",
+        "programs": [
+          {
+            "duration": 5400000,
+            "id": "tunarr-movie-1001",
+            "type": "content"
+          },
+          {
+            "duration": 5700000,
+            "id": "tunarr-movie-1002",
+            "type": "content"
+          },
+          {
+            "duration": 6000000,
+            "id": "tunarr-movie-1003",
+            "type": "content"
+          },
+          {
+            "duration": 7200000,
+            "id": "tunarr-movie-1061",
+            "type": "content"
+          },
+          {
+            "duration": 6000000,
+            "id": "tunarr-movie-1120",
+            "type": "content"
+          },
+          {
+            "duration": 6300000,
+            "id": "tunarr-movie-1004",
+            "type": "content"
+          },
+          {
+            "duration": 6900000,
+            "id": "tunarr-movie-1114",
+            "type": "content"
+          },
+          {
+            "duration": 7200000,
+            "id": "tunarr-movie-1115",
+            "type": "content"
+          },
+          {
+            "duration": 6600000,
+            "id": "tunarr-movie-1005",
+            "type": "content"
+          },
+          {
+            "duration": 6900000,
+            "id": "tunarr-movie-1006",
+            "type": "content"
+          },
+          {
+            "duration": 7800000,
+            "id": "tunarr-movie-1090",
+            "type": "content"
+          },
+          {
+            "duration": 7200000,
+            "id": "tunarr-movie-1007",
+            "type": "content"
+          },
+          {
+            "duration": 7500000,
+            "id": "tunarr-movie-1008",
+            "type": "content"
+          },
+          {
+            "duration": 7800000,
+            "id": "tunarr-movie-1009",
+            "type": "content"
+          },
+          {
+            "duration": 5700000,
+            "id": "tunarr-movie-1011",
+            "type": "content"
+          },
+          {
+            "duration": 7800000,
+            "id": "tunarr-movie-1117",
+            "type": "content"
+          },
+          {
+            "duration": 5400000,
+            "id": "tunarr-movie-1010",
+            "type": "content"
+          },
+          {
+            "duration": 5700000,
+            "id": "tunarr-movie-1092",
+            "type": "content"
+          },
+          {
+            "duration": 6000000,
+            "id": "tunarr-movie-1012",
+            "type": "content"
+          },
+          {
+            "duration": 6600000,
+            "id": "tunarr-movie-1014",
+            "type": "content"
+          },
+          {
+            "duration": 6300000,
+            "id": "tunarr-movie-1094",
+            "type": "content"
+          },
+          {
+            "duration": 6300000,
+            "id": "tunarr-movie-1013",
+            "type": "content"
+          },
+          {
+            "duration": 6900000,
+            "id": "tunarr-movie-1015",
+            "type": "content"
+          },
+          {
+            "duration": 7200000,
+            "id": "tunarr-movie-1016",
+            "type": "content"
+          },
+          {
+            "duration": 7500000,
+            "id": "tunarr-movie-1017",
+            "type": "content"
+          },
+          {
+            "duration": 7800000,
+            "id": "tunarr-movie-1018",
+            "type": "content"
+          },
+          {
+            "duration": 5400000,
+            "id": "tunarr-movie-1019",
+            "type": "content"
+          },
+          {
+            "duration": 5700000,
+            "id": "tunarr-movie-1020",
+            "type": "content"
+          }
+        ],
+        "syncExternalPlaylistId": null,
+        "syncMediaSourceId": null,
+        "syncMediaSourceType": null
+      },
+      "method": "POST",
+      "url": "http://tunarr.test:8000/api/custom-shows"
+    },
+    {
+      "body": {
         "programs": [
           "tunarr-movie-1017",
           "tunarr-movie-1001",
@@ -428,9 +580,10 @@
           "slots": [
             {
               "cooldownMs": 0,
+              "customShowId": "c0000000-0000-4000-8000-000000000001",
               "id": "00000000-0000-0000-0000-00000000000a",
               "order": "shuffle",
-              "type": "movie",
+              "type": "custom-show",
               "weight": 1
             }
           ],
@@ -492,6 +645,173 @@
     },
     {
       "body": {
+        "name": "Action Movies [Programmarr f4d25faf079a]",
+        "programs": [
+          {
+            "duration": 6000000,
+            "id": "tunarr-movie-1021",
+            "type": "content"
+          },
+          {
+            "duration": 6300000,
+            "id": "tunarr-movie-1022",
+            "type": "content"
+          },
+          {
+            "duration": 6600000,
+            "id": "tunarr-movie-1023",
+            "type": "content"
+          },
+          {
+            "duration": 6900000,
+            "id": "tunarr-movie-1024",
+            "type": "content"
+          },
+          {
+            "duration": 7200000,
+            "id": "tunarr-movie-1025",
+            "type": "content"
+          },
+          {
+            "duration": 7500000,
+            "id": "tunarr-movie-1026",
+            "type": "content"
+          },
+          {
+            "duration": 6000000,
+            "id": "tunarr-movie-1030",
+            "type": "content"
+          },
+          {
+            "duration": 7800000,
+            "id": "tunarr-movie-1027",
+            "type": "content"
+          },
+          {
+            "duration": 5400000,
+            "id": "tunarr-movie-1028",
+            "type": "content"
+          },
+          {
+            "duration": 5700000,
+            "id": "tunarr-movie-1029",
+            "type": "content"
+          },
+          {
+            "duration": 6300000,
+            "id": "tunarr-movie-1031",
+            "type": "content"
+          },
+          {
+            "duration": 6600000,
+            "id": "tunarr-movie-1032",
+            "type": "content"
+          },
+          {
+            "duration": 7500000,
+            "id": "tunarr-movie-1062",
+            "type": "content"
+          },
+          {
+            "duration": 5400000,
+            "id": "tunarr-movie-1109",
+            "type": "content"
+          },
+          {
+            "duration": 6900000,
+            "id": "tunarr-movie-1033",
+            "type": "content"
+          },
+          {
+            "duration": 7200000,
+            "id": "tunarr-movie-1034",
+            "type": "content"
+          },
+          {
+            "duration": 7500000,
+            "id": "tunarr-movie-1035",
+            "type": "content"
+          },
+          {
+            "duration": 7800000,
+            "id": "tunarr-movie-1036",
+            "type": "content"
+          },
+          {
+            "duration": 5400000,
+            "id": "tunarr-movie-1037",
+            "type": "content"
+          },
+          {
+            "duration": 5700000,
+            "id": "tunarr-movie-1038",
+            "type": "content"
+          },
+          {
+            "duration": 6000000,
+            "id": "tunarr-movie-1093",
+            "type": "content"
+          },
+          {
+            "duration": 6000000,
+            "id": "tunarr-movie-1039",
+            "type": "content"
+          },
+          {
+            "duration": 5700000,
+            "id": "tunarr-movie-1110",
+            "type": "content"
+          },
+          {
+            "duration": 6600000,
+            "id": "tunarr-movie-1014",
+            "type": "content"
+          },
+          {
+            "duration": 6900000,
+            "id": "tunarr-movie-1015",
+            "type": "content"
+          },
+          {
+            "duration": 5700000,
+            "id": "tunarr-movie-1065",
+            "type": "content"
+          },
+          {
+            "duration": 7500000,
+            "id": "tunarr-movie-1017",
+            "type": "content"
+          },
+          {
+            "duration": 6300000,
+            "id": "tunarr-movie-1067",
+            "type": "content"
+          },
+          {
+            "duration": 6600000,
+            "id": "tunarr-movie-1041",
+            "type": "content"
+          },
+          {
+            "duration": 6300000,
+            "id": "tunarr-movie-1040",
+            "type": "content"
+          },
+          {
+            "duration": 7200000,
+            "id": "tunarr-movie-1097",
+            "type": "content"
+          }
+        ],
+        "syncExternalPlaylistId": null,
+        "syncMediaSourceId": null,
+        "syncMediaSourceType": null
+      },
+      "method": "POST",
+      "url": "http://tunarr.test:8000/api/custom-shows"
+    },
+    {
+      "body": {
         "programs": [
           "tunarr-movie-1017",
           "tunarr-movie-1110",
@@ -534,9 +854,10 @@
           "slots": [
             {
               "cooldownMs": 0,
+              "customShowId": "c0000000-0000-4000-8000-000000000002",
               "id": "00000000-0000-0000-0000-00000000000c",
               "order": "shuffle",
-              "type": "movie",
+              "type": "custom-show",
               "weight": 1
             }
           ],
@@ -598,6 +919,113 @@
     },
     {
       "body": {
+        "name": "Horror Movies [Programmarr 7e223cc98f7a]",
+        "programs": [
+          {
+            "duration": 6600000,
+            "id": "tunarr-movie-1059",
+            "type": "content"
+          },
+          {
+            "duration": 6900000,
+            "id": "tunarr-movie-1042",
+            "type": "content"
+          },
+          {
+            "duration": 7200000,
+            "id": "tunarr-movie-1043",
+            "type": "content"
+          },
+          {
+            "duration": 7500000,
+            "id": "tunarr-movie-1044",
+            "type": "content"
+          },
+          {
+            "duration": 7800000,
+            "id": "tunarr-movie-1045",
+            "type": "content"
+          },
+          {
+            "duration": 5400000,
+            "id": "tunarr-movie-1046",
+            "type": "content"
+          },
+          {
+            "duration": 5700000,
+            "id": "tunarr-movie-1047",
+            "type": "content"
+          },
+          {
+            "duration": 6000000,
+            "id": "tunarr-movie-1048",
+            "type": "content"
+          },
+          {
+            "duration": 6300000,
+            "id": "tunarr-movie-1049",
+            "type": "content"
+          },
+          {
+            "duration": 6600000,
+            "id": "tunarr-movie-1050",
+            "type": "content"
+          },
+          {
+            "duration": 6900000,
+            "id": "tunarr-movie-1051",
+            "type": "content"
+          },
+          {
+            "duration": 7500000,
+            "id": "tunarr-movie-1053",
+            "type": "content"
+          },
+          {
+            "duration": 7200000,
+            "id": "tunarr-movie-1052",
+            "type": "content"
+          },
+          {
+            "duration": 7800000,
+            "id": "tunarr-movie-1054",
+            "type": "content"
+          },
+          {
+            "duration": 5400000,
+            "id": "tunarr-movie-1055",
+            "type": "content"
+          },
+          {
+            "duration": 5700000,
+            "id": "tunarr-movie-1056",
+            "type": "content"
+          },
+          {
+            "duration": 5400000,
+            "id": "tunarr-movie-1073",
+            "type": "content"
+          },
+          {
+            "duration": 6000000,
+            "id": "tunarr-movie-1057",
+            "type": "content"
+          },
+          {
+            "duration": 6300000,
+            "id": "tunarr-movie-1058",
+            "type": "content"
+          }
+        ],
+        "syncExternalPlaylistId": null,
+        "syncMediaSourceId": null,
+        "syncMediaSourceType": null
+      },
+      "method": "POST",
+      "url": "http://tunarr.test:8000/api/custom-shows"
+    },
+    {
+      "body": {
         "programs": [
           "tunarr-movie-1053",
           "tunarr-movie-1046",
@@ -628,9 +1056,10 @@
           "slots": [
             {
               "cooldownMs": 0,
+              "customShowId": "c0000000-0000-4000-8000-000000000003",
               "id": "00000000-0000-0000-0000-00000000000e",
               "order": "shuffle",
-              "type": "movie",
+              "type": "custom-show",
               "weight": 1
             }
           ],
@@ -692,6 +1121,168 @@
     },
     {
       "body": {
+        "name": "Sci-Fi Movies [Programmarr 5c15c79fa4f0]",
+        "programs": [
+          {
+            "duration": 6600000,
+            "id": "tunarr-movie-1059",
+            "type": "content"
+          },
+          {
+            "duration": 6300000,
+            "id": "tunarr-movie-1022",
+            "type": "content"
+          },
+          {
+            "duration": 6900000,
+            "id": "tunarr-movie-1060",
+            "type": "content"
+          },
+          {
+            "duration": 7800000,
+            "id": "tunarr-movie-1045",
+            "type": "content"
+          },
+          {
+            "duration": 6900000,
+            "id": "tunarr-movie-1024",
+            "type": "content"
+          },
+          {
+            "duration": 7200000,
+            "id": "tunarr-movie-1061",
+            "type": "content"
+          },
+          {
+            "duration": 7500000,
+            "id": "tunarr-movie-1026",
+            "type": "content"
+          },
+          {
+            "duration": 6000000,
+            "id": "tunarr-movie-1048",
+            "type": "content"
+          },
+          {
+            "duration": 7800000,
+            "id": "tunarr-movie-1027",
+            "type": "content"
+          },
+          {
+            "duration": 5400000,
+            "id": "tunarr-movie-1028",
+            "type": "content"
+          },
+          {
+            "duration": 6300000,
+            "id": "tunarr-movie-1031",
+            "type": "content"
+          },
+          {
+            "duration": 7500000,
+            "id": "tunarr-movie-1062",
+            "type": "content"
+          },
+          {
+            "duration": 7800000,
+            "id": "tunarr-movie-1063",
+            "type": "content"
+          },
+          {
+            "duration": 5700000,
+            "id": "tunarr-movie-1011",
+            "type": "content"
+          },
+          {
+            "duration": 7800000,
+            "id": "tunarr-movie-1036",
+            "type": "content"
+          },
+          {
+            "duration": 7500000,
+            "id": "tunarr-movie-1053",
+            "type": "content"
+          },
+          {
+            "duration": 5400000,
+            "id": "tunarr-movie-1118",
+            "type": "content"
+          },
+          {
+            "duration": 5400000,
+            "id": "tunarr-movie-1064",
+            "type": "content"
+          },
+          {
+            "duration": 6600000,
+            "id": "tunarr-movie-1095",
+            "type": "content"
+          },
+          {
+            "duration": 5700000,
+            "id": "tunarr-movie-1065",
+            "type": "content"
+          },
+          {
+            "duration": 6000000,
+            "id": "tunarr-movie-1066",
+            "type": "content"
+          },
+          {
+            "duration": 6300000,
+            "id": "tunarr-movie-1067",
+            "type": "content"
+          },
+          {
+            "duration": 6900000,
+            "id": "tunarr-movie-1069",
+            "type": "content"
+          },
+          {
+            "duration": 6600000,
+            "id": "tunarr-movie-1068",
+            "type": "content"
+          },
+          {
+            "duration": 6300000,
+            "id": "tunarr-movie-1040",
+            "type": "content"
+          },
+          {
+            "duration": 7200000,
+            "id": "tunarr-movie-1070",
+            "type": "content"
+          },
+          {
+            "duration": 7500000,
+            "id": "tunarr-movie-1071",
+            "type": "content"
+          },
+          {
+            "duration": 7800000,
+            "id": "tunarr-movie-1072",
+            "type": "content"
+          },
+          {
+            "duration": 5400000,
+            "id": "tunarr-movie-1073",
+            "type": "content"
+          },
+          {
+            "duration": 5700000,
+            "id": "tunarr-movie-1074",
+            "type": "content"
+          }
+        ],
+        "syncExternalPlaylistId": null,
+        "syncMediaSourceId": null,
+        "syncMediaSourceType": null
+      },
+      "method": "POST",
+      "url": "http://tunarr.test:8000/api/custom-shows"
+    },
+    {
+      "body": {
         "programs": [
           "tunarr-movie-1053",
           "tunarr-movie-1059",
@@ -733,9 +1324,10 @@
           "slots": [
             {
               "cooldownMs": 0,
+              "customShowId": "c0000000-0000-4000-8000-000000000004",
               "id": "00000000-0000-0000-0000-000000000010",
               "order": "shuffle",
-              "type": "movie",
+              "type": "custom-show",
               "weight": 1
             }
           ],
@@ -797,6 +1389,183 @@
     },
     {
       "body": {
+        "name": "Drama Movies [Programmarr c491e0abab48]",
+        "programs": [
+          {
+            "duration": 6000000,
+            "id": "tunarr-movie-1075",
+            "type": "content"
+          },
+          {
+            "duration": 6300000,
+            "id": "tunarr-movie-1076",
+            "type": "content"
+          },
+          {
+            "duration": 7800000,
+            "id": "tunarr-movie-1108",
+            "type": "content"
+          },
+          {
+            "duration": 6600000,
+            "id": "tunarr-movie-1077",
+            "type": "content"
+          },
+          {
+            "duration": 7800000,
+            "id": "tunarr-movie-1063",
+            "type": "content"
+          },
+          {
+            "duration": 7500000,
+            "id": "tunarr-movie-1116",
+            "type": "content"
+          },
+          {
+            "duration": 6900000,
+            "id": "tunarr-movie-1078",
+            "type": "content"
+          },
+          {
+            "duration": 5400000,
+            "id": "tunarr-movie-1037",
+            "type": "content"
+          },
+          {
+            "duration": 7200000,
+            "id": "tunarr-movie-1079",
+            "type": "content"
+          },
+          {
+            "duration": 6600000,
+            "id": "tunarr-movie-1122",
+            "type": "content"
+          },
+          {
+            "duration": 5400000,
+            "id": "tunarr-movie-1082",
+            "type": "content"
+          },
+          {
+            "duration": 7500000,
+            "id": "tunarr-movie-1080",
+            "type": "content"
+          },
+          {
+            "duration": 7800000,
+            "id": "tunarr-movie-1081",
+            "type": "content"
+          },
+          {
+            "duration": 5700000,
+            "id": "tunarr-movie-1083",
+            "type": "content"
+          },
+          {
+            "duration": 6900000,
+            "id": "tunarr-movie-1096",
+            "type": "content"
+          },
+          {
+            "duration": 6000000,
+            "id": "tunarr-movie-1084",
+            "type": "content"
+          },
+          {
+            "duration": 6000000,
+            "id": "tunarr-movie-1111",
+            "type": "content"
+          },
+          {
+            "duration": 6300000,
+            "id": "tunarr-movie-1112",
+            "type": "content"
+          },
+          {
+            "duration": 6900000,
+            "id": "tunarr-movie-1069",
+            "type": "content"
+          },
+          {
+            "duration": 6600000,
+            "id": "tunarr-movie-1068",
+            "type": "content"
+          },
+          {
+            "duration": 7800000,
+            "id": "tunarr-movie-1018",
+            "type": "content"
+          },
+          {
+            "duration": 6300000,
+            "id": "tunarr-movie-1085",
+            "type": "content"
+          },
+          {
+            "duration": 7200000,
+            "id": "tunarr-movie-1070",
+            "type": "content"
+          },
+          {
+            "duration": 7500000,
+            "id": "tunarr-movie-1071",
+            "type": "content"
+          },
+          {
+            "duration": 5700000,
+            "id": "tunarr-movie-1119",
+            "type": "content"
+          },
+          {
+            "duration": 6600000,
+            "id": "tunarr-movie-1086",
+            "type": "content"
+          },
+          {
+            "duration": 7800000,
+            "id": "tunarr-movie-1072",
+            "type": "content"
+          },
+          {
+            "duration": 6900000,
+            "id": "tunarr-movie-1123",
+            "type": "content"
+          },
+          {
+            "duration": 6000000,
+            "id": "tunarr-movie-1057",
+            "type": "content"
+          },
+          {
+            "duration": 6300000,
+            "id": "tunarr-movie-1058",
+            "type": "content"
+          },
+          {
+            "duration": 6900000,
+            "id": "tunarr-movie-1087",
+            "type": "content"
+          },
+          {
+            "duration": 7200000,
+            "id": "tunarr-movie-1088",
+            "type": "content"
+          },
+          {
+            "duration": 7500000,
+            "id": "tunarr-movie-1098",
+            "type": "content"
+          }
+        ],
+        "syncExternalPlaylistId": null,
+        "syncMediaSourceId": null,
+        "syncMediaSourceType": null
+      },
+      "method": "POST",
+      "url": "http://tunarr.test:8000/api/custom-shows"
+    },
+    {
+      "body": {
         "programs": [
           "tunarr-movie-1078",
           "tunarr-movie-1071",
@@ -841,9 +1610,10 @@
           "slots": [
             {
               "cooldownMs": 0,
+              "customShowId": "c0000000-0000-4000-8000-000000000005",
               "id": "00000000-0000-0000-0000-000000000012",
               "order": "shuffle",
-              "type": "movie",
+              "type": "custom-show",
               "weight": 1
             }
           ],
@@ -905,6 +1675,83 @@
     },
     {
       "body": {
+        "name": "Directed by Christopher Nolan [Programmarr 80b75594c086]",
+        "programs": [
+          {
+            "duration": 5700000,
+            "id": "tunarr-movie-1002",
+            "type": "content"
+          },
+          {
+            "duration": 6900000,
+            "id": "tunarr-movie-1042",
+            "type": "content"
+          },
+          {
+            "duration": 6300000,
+            "id": "tunarr-movie-1022",
+            "type": "content"
+          },
+          {
+            "duration": 6600000,
+            "id": "tunarr-movie-1032",
+            "type": "content"
+          },
+          {
+            "duration": 7500000,
+            "id": "tunarr-movie-1062",
+            "type": "content"
+          },
+          {
+            "duration": 7200000,
+            "id": "tunarr-movie-1052",
+            "type": "content"
+          },
+          {
+            "duration": 5700000,
+            "id": "tunarr-movie-1092",
+            "type": "content"
+          },
+          {
+            "duration": 6000000,
+            "id": "tunarr-movie-1012",
+            "type": "content"
+          },
+          {
+            "duration": 6600000,
+            "id": "tunarr-movie-1122",
+            "type": "content"
+          },
+          {
+            "duration": 5400000,
+            "id": "tunarr-movie-1082",
+            "type": "content"
+          },
+          {
+            "duration": 6000000,
+            "id": "tunarr-movie-1102",
+            "type": "content"
+          },
+          {
+            "duration": 6300000,
+            "id": "tunarr-movie-1112",
+            "type": "content"
+          },
+          {
+            "duration": 7800000,
+            "id": "tunarr-movie-1072",
+            "type": "content"
+          }
+        ],
+        "syncExternalPlaylistId": null,
+        "syncMediaSourceId": null,
+        "syncMediaSourceType": null
+      },
+      "method": "POST",
+      "url": "http://tunarr.test:8000/api/custom-shows"
+    },
+    {
+      "body": {
         "programs": [
           "tunarr-movie-1012",
           "tunarr-movie-1072",
@@ -929,9 +1776,10 @@
           "slots": [
             {
               "cooldownMs": 0,
+              "customShowId": "c0000000-0000-4000-8000-000000000006",
               "id": "00000000-0000-0000-0000-000000000014",
               "order": "shuffle",
-              "type": "movie",
+              "type": "custom-show",
               "weight": 1
             }
           ],
@@ -993,6 +1841,23 @@
     },
     {
       "body": {
+        "name": "Fargo (movie) [Programmarr ba364e03143b]",
+        "programs": [
+          {
+            "duration": 5700000,
+            "id": "tunarr-movie-1155",
+            "type": "content"
+          }
+        ],
+        "syncExternalPlaylistId": null,
+        "syncMediaSourceId": null,
+        "syncMediaSourceType": null
+      },
+      "method": "POST",
+      "url": "http://tunarr.test:8000/api/custom-shows"
+    },
+    {
+      "body": {
         "programs": [
           "tunarr-movie-1155"
         ],
@@ -1005,9 +1870,10 @@
           "slots": [
             {
               "cooldownMs": 0,
+              "customShowId": "c0000000-0000-4000-8000-000000000007",
               "id": "00000000-0000-0000-0000-000000000016",
-              "order": "chronological",
-              "type": "movie",
+              "order": "next",
+              "type": "custom-show",
               "weight": 1
             }
           ],
@@ -1229,6 +2095,43 @@
     },
     {
       "body": {
+        "name": "Action Classics [Programmarr 2bd37415ab50]",
+        "programs": [
+          {
+            "duration": 7500000,
+            "id": "tunarr-movie-1026",
+            "type": "content"
+          },
+          {
+            "duration": 7800000,
+            "id": "tunarr-movie-1027",
+            "type": "content"
+          },
+          {
+            "duration": 5700000,
+            "id": "tunarr-movie-1029",
+            "type": "content"
+          },
+          {
+            "duration": 6900000,
+            "id": "tunarr-movie-1033",
+            "type": "content"
+          },
+          {
+            "duration": 5700000,
+            "id": "tunarr-movie-1155",
+            "type": "content"
+          }
+        ],
+        "syncExternalPlaylistId": null,
+        "syncMediaSourceId": null,
+        "syncMediaSourceType": null
+      },
+      "method": "POST",
+      "url": "http://tunarr.test:8000/api/custom-shows"
+    },
+    {
+      "body": {
         "programs": [
           "tunarr-movie-1029",
           "tunarr-movie-1026",
@@ -1257,9 +2160,10 @@
             },
             {
               "cooldownMs": 0,
+              "customShowId": "c0000000-0000-4000-8000-000000000008",
               "id": "00000000-0000-0000-0000-00000000001d",
               "order": "shuffle",
-              "type": "movie",
+              "type": "custom-show",
               "weight": 1
             }
           ],
@@ -1321,6 +2225,23 @@
     },
     {
       "body": {
+        "name": "Partly Synced [Programmarr bcd7049b5c32]",
+        "programs": [
+          {
+            "duration": 7800000,
+            "id": "tunarr-movie-1036",
+            "type": "content"
+          }
+        ],
+        "syncExternalPlaylistId": null,
+        "syncMediaSourceId": null,
+        "syncMediaSourceType": null
+      },
+      "method": "POST",
+      "url": "http://tunarr.test:8000/api/custom-shows"
+    },
+    {
+      "body": {
         "programs": [
           "tunarr-movie-1036"
         ],
@@ -1333,9 +2254,10 @@
           "slots": [
             {
               "cooldownMs": 0,
+              "customShowId": "c0000000-0000-4000-8000-000000000009",
               "id": "00000000-0000-0000-0000-00000000001f",
               "order": "shuffle",
-              "type": "movie",
+              "type": "custom-show",
               "weight": 1
             }
           ],
@@ -1397,6 +2319,28 @@
     },
     {
       "body": {
+        "name": "Mad Max Saga [Programmarr 29b01a978fc9]",
+        "programs": [
+          {
+            "duration": 6000000,
+            "id": "tunarr-movie-1021",
+            "type": "content"
+          },
+          {
+            "duration": 6300000,
+            "id": "tunarr-movie-1040",
+            "type": "content"
+          }
+        ],
+        "syncExternalPlaylistId": null,
+        "syncMediaSourceId": null,
+        "syncMediaSourceType": null
+      },
+      "method": "POST",
+      "url": "http://tunarr.test:8000/api/custom-shows"
+    },
+    {
+      "body": {
         "programs": [
           "tunarr-movie-1021",
           "tunarr-movie-1040"
@@ -1410,9 +2354,10 @@
           "slots": [
             {
               "cooldownMs": 0,
+              "customShowId": "c0000000-0000-4000-8000-000000000010",
               "id": "00000000-0000-0000-0000-000000000021",
-              "order": "chronological",
-              "type": "movie",
+              "order": "next",
+              "type": "custom-show",
               "weight": 1
             }
           ],
@@ -1572,6 +2517,28 @@
     },
     {
       "body": {
+        "name": "Interleaved [Programmarr f9a32823e578]",
+        "programs": [
+          {
+            "duration": 7500000,
+            "id": "tunarr-movie-1026",
+            "type": "content"
+          },
+          {
+            "duration": 5700000,
+            "id": "tunarr-movie-1029",
+            "type": "content"
+          }
+        ],
+        "syncExternalPlaylistId": null,
+        "syncMediaSourceId": null,
+        "syncMediaSourceType": null
+      },
+      "method": "POST",
+      "url": "http://tunarr.test:8000/api/custom-shows"
+    },
+    {
+      "body": {
         "programs": [
           "tunarr-ep-1125-1",
           "tunarr-ep-1125-2",
@@ -1597,9 +2564,10 @@
             },
             {
               "cooldownMs": 0,
+              "customShowId": "c0000000-0000-4000-8000-000000000011",
               "id": "00000000-0000-0000-0000-000000000027",
-              "order": "chronological",
-              "type": "movie",
+              "order": "next",
+              "type": "custom-show",
               "weight": 1
             }
           ],
@@ -1745,6 +2713,23 @@
     },
     {
       "body": {
+        "name": "Pinned Die Hard [Programmarr e474dffb1830]",
+        "programs": [
+          {
+            "duration": 5700000,
+            "id": "tunarr-movie-1029",
+            "type": "content"
+          }
+        ],
+        "syncExternalPlaylistId": null,
+        "syncMediaSourceId": null,
+        "syncMediaSourceType": null
+      },
+      "method": "POST",
+      "url": "http://tunarr.test:8000/api/custom-shows"
+    },
+    {
+      "body": {
         "programs": [
           "tunarr-movie-1029"
         ],
@@ -1757,9 +2742,10 @@
           "slots": [
             {
               "cooldownMs": 0,
+              "customShowId": "c0000000-0000-4000-8000-000000000012",
               "id": "00000000-0000-0000-0000-00000000002a",
-              "order": "chronological",
-              "type": "movie",
+              "order": "next",
+              "type": "custom-show",
               "weight": 1
             }
           ],

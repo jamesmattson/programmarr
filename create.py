@@ -29,12 +29,12 @@ from channel_engine import (
     api,
     build_library_index,
     library_id_index,
-    build_schedule,
     get_plex_sections,
     get_transcode_config,
     load_franchise_index,
+    program_channel,
     resolve_content,
-    set_programming,
+    sweep_custom_shows,
 )
 
 CONFIG_FILE = "config.json"
@@ -328,13 +328,15 @@ def main():
         channel_id = ch_result.get("id")
 
         # Build and post schedule (pad opens the commercial gap when enabled)
-        schedule = build_schedule(shuffle, resolved, pad_ms=comm_pad_ms, playback=ch.get("playback"))
-        if not schedule:
+        try:
+            prog_result = program_channel(tunarr_url, channel_id, name, shuffle, resolved,
+                                          pad_ms=comm_pad_ms, playback=ch.get("playback"),
+                                          new_channel=True)
+        except ChannelEngineError:
             print(f"  FAIL #{number} {name} — could not build schedule")
             stats["skipped"] += 1
             continue
 
-        prog_result = set_programming(tunarr_url, channel_id, schedule)
         if prog_result is not None:
             ep_count = sum(len(r["programs"]) for r in resolved)
             print(f"  Created #{number} {name} ({ep_count} programs, shuffle={shuffle})")
@@ -346,6 +348,12 @@ def main():
             stats["skipped"] += 1
 
         time.sleep(0.2)
+
+    # ── Clean up after the deleted channels ────────────────────────────────────
+    if not args.probe and not args.no_delete:
+        swept = sweep_custom_shows(tunarr_url)
+        if swept:
+            print(f"  Removed {swept} custom show(s) left by deleted channels")
 
     # ── Summary ────────────────────────────────────────────────────────────────
     print(f"\n{'[PROBE] ' if args.probe else ''}Done: {stats['created']} created, {stats['skipped']} skipped")
