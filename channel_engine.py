@@ -1288,18 +1288,62 @@ def _create_custom_show(tunarr_url, name, movies, failure):
     return created.get("id") if isinstance(created, dict) else None
 
 
-def _delete_custom_show(tunarr_url, show_id):
-    """True once it's gone (already gone counts)."""
+def delete_from_tunarr(tunarr_url, path):
+    """Delete a channel or custom show. True once it's gone (already gone counts)."""
     failure = {}
-    if api(tunarr_url, "DELETE", f"/api/custom-shows/{show_id}", failure=failure) is not None \
-            or failure["status"] == 404:
+    if api(tunarr_url, "DELETE", path, failure=failure) is not None or failure["status"] == 404:
         return True
     print(failure["message"])
     return False
 
 
+def _delete_custom_show(tunarr_url, show_id):
+    return delete_from_tunarr(tunarr_url, f"/api/custom-shows/{show_id}")
+
+
+def _delete_channel_custom_shows(tunarr_url, channel_id, keep=None):
+    for show_id, key in _owned_custom_shows(tunarr_url):
+        if key == _channel_key(channel_id) and show_id != keep:
+            _delete_custom_show(tunarr_url, show_id)
+
+
+def remove_failed_channel(tunarr_url, channel_id):
+    """Take back a channel this run made but couldn't fill, and its custom show. True once
+    the channel is gone; while it isn't, it may be playing from the custom show."""
+    if not delete_from_tunarr(tunarr_url, f"/api/channels/{channel_id}"):
+        return False
+    _delete_channel_custom_shows(tunarr_url, channel_id)
+    return True
+
+
+def definitely_refused(failure):
+    """True if a failed call (see api()) certainly changed nothing: a 4xx other than 408.
+    After a 5xx (a proxy giving up, Tunarr failing late) or no answer it may have."""
+    status = failure.get("status") or 0
+    return 400 <= status < 500 and status != 408
+
+
+def find_empty_channel(tunarr_url, number, name):
+    """The channel with this number, if it also has this name and nothing on it; else None.
+
+    For a create call whose answer got lost: Tunarr picks the id, so this is the only way
+    to find the channel it may have made. One with any programming isn't it.
+    """
+    channels = api(tunarr_url, "GET", "/api/channels")
+    for ch in channels if isinstance(channels, list) else []:
+        if ch.get("number") == number and same_channel_name(ch.get("name"), name):
+            pr = api(tunarr_url, "GET", f"/api/channels/{ch['id']}/programming")
+            if isinstance(pr, dict) and pr.get("lineup") == [] and not pr.get("programs"):
+                return ch
+    return None
+
+
+def same_channel_name(a, b):
+    return (a or "").strip().lower() == (b or "").strip().lower()
+
+
 def program_channel(tunarr_url, channel_id, channel_name, shuffle, resolved, pad_ms=0,
-                    playback=None, new_channel=False):
+                    playback=None, new_channel=False, failure=None):
     """Give a channel its programming. Every deploy and update goes through here.
 
     Movies go into a NEW custom show that the schedule then points at; the channel's
@@ -1309,11 +1353,13 @@ def program_channel(tunarr_url, channel_id, channel_name, shuffle, resolved, pad
     slot) — tried every time, so nothing has to be remembered or reset after an upgrade.
 
     new_channel skips looking for previous custom shows. Returns None if Tunarr didn't
-    take the programming; raises ChannelEngineError if there is nothing to schedule.
+    take the programming (`failure`, if given, then gets the "message", as in api());
+    raises ChannelEngineError if there is nothing to schedule.
     """
+    failure = {} if failure is None else failure
     is_timeline = (playback or {}).get("structure") == "timeline"
     movies = [] if is_timeline else movies_in_play_order(resolved)
-    show_id, refused, failure = None, {}, {}
+    show_id, refused = None, {}
     if movies:
         show_id = _create_custom_show(
             tunarr_url, custom_show_name(channel_name, channel_id), movies, refused)
@@ -1329,18 +1375,15 @@ def program_channel(tunarr_url, channel_id, channel_name, shuffle, resolved, pad
         for f in (refused, failure):
             if f:
                 print(f["message"])
-        # Only a 4xx says Tunarr turned the schedule down. After a 5xx (a proxy giving up,
-        # Tunarr failing late), a 408 or no answer it may be in use, so keep the custom show
-        # it points at. The channel's next update clears whichever is left over.
-        status = failure.get("status") or 0
-        if show_id and 400 <= status < 500 and status != 408:
+        # If Tunarr may have taken the schedule after all, keep the custom show it points at.
+        # The channel's next update clears whichever is left over.
+        if show_id and definitely_refused(failure):
             _delete_custom_show(tunarr_url, show_id)
+        failure.update(refused)   # the refused custom show is the real reason
         return None
 
     if not new_channel:
-        for old_id, key in _owned_custom_shows(tunarr_url):
-            if key == _channel_key(channel_id) and old_id != show_id:
-                _delete_custom_show(tunarr_url, old_id)
+        _delete_channel_custom_shows(tunarr_url, channel_id, keep=show_id)
     return result
 
 
@@ -1519,7 +1562,8 @@ def update_channel_in_place(tunarr_url, number, shuffle, resolved, pad_ms=0, exp
     Looks the channel up by number (preserving its Tunarr id and Plex DVR mapping),
     rebuilds the schedule from `resolved`, and POSTs it. This is the primitive the
     live-channel scheduler calls after detecting a content change. Raises
-    ChannelEngineError if the channel is missing or no schedule can be built.
+    ChannelEngineError if the channel is missing, no schedule can be built, or Tunarr
+    doesn't accept it.
 
     pad_ms preserves a commercials channel's gap on live updates (the attached filler
     list survives — only programming is replaced — but the pad must be re-applied or the
@@ -1537,15 +1581,19 @@ def update_channel_in_place(tunarr_url, number, shuffle, resolved, pad_ms=0, exp
     ch = find_channel_by_number(tunarr_url, number)
     if not ch:
         raise ChannelEngineError(f"Channel #{number} not found in Tunarr")
-    if expected_name is not None:
-        actual = (ch.get("name") or "").strip().lower()
-        if actual != expected_name.strip().lower():
-            raise ChannelEngineError(
-                f"Channel #{number} name mismatch: Tunarr has '{ch.get('name')}', "
-                f"expected '{expected_name}' — refusing to overwrite "
-                f"(channels.json out of sync with Tunarr)")
+    if expected_name is not None and not same_channel_name(ch.get("name"), expected_name):
+        raise ChannelEngineError(
+            f"Channel #{number} name mismatch: Tunarr has '{ch.get('name')}', "
+            f"expected '{expected_name}' — refusing to overwrite "
+            f"(channels.json out of sync with Tunarr)")
+    failure = {}
     try:
-        return program_channel(tunarr_url, ch["id"], ch.get("name"), shuffle, resolved,
-                               pad_ms=pad_ms, playback=playback)
+        result = program_channel(tunarr_url, ch["id"], ch.get("name"), shuffle, resolved,
+                                 pad_ms=pad_ms, playback=playback, failure=failure)
     except ChannelEngineError as e:
         raise ChannelEngineError(f"Channel #{number}: {e}") from e
+    if result is None:
+        reason = failure.get("message", "").strip(" !")
+        raise ChannelEngineError(f"Channel #{number}: Tunarr did not accept the programming"
+                                 + (f" ({reason})" if reason else ""))
+    return result

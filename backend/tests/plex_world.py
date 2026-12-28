@@ -30,6 +30,8 @@ Like Tunarr since 2026.10.4, the fake rejects a "movie" slot and plays movies fr
 custom shows (#49). `World(old_tunarr=True)` is Tunarr 1.3.2 there: it accepts the movie
 slot and rejects the way we send a custom show's programs. `world.broken[(method, path)]`
 makes a Tunarr request fail with that status, or go unanswered when it is None.
+`world.broken_channels[(step, channel name)]` does it for one channel's "create", "program"
+or "delete"; there, None means Tunarr did it and only the answer got lost.
 
 Unknown routes raise, so a script that starts calling a new endpoint fails
 loudly here rather than getting a quiet empty answer.
@@ -311,6 +313,7 @@ class World:
         self._custom_shows_made = 0
         self.old_tunarr = old_tunarr
         self.broken = {}
+        self.broken_channels = {}
         self.dvr_mapped = list(dvr_mapped if dvr_mapped is not None else ["10", "11"])
         self.existing_channels = list(existing_channels or [])
         self.servers = [_primary_server()] + ([_second_server()] if second_server else [])
@@ -462,6 +465,18 @@ class World:
             return mc(status=0)
         raise AssertionError(f"unexpected Plex request: {method} {path}")
 
+    def _channel_step(self, step, name, path, action):
+        """Do one step for a channel, or fail it as world.broken_channels says."""
+        code = self.broken_channels.get((step, name), 200)
+        if code not in (200, None):
+            raise _http_error(path, code, "fake refusal")
+        action()
+        if code is None:
+            raise urllib.error.URLError("timed out")
+
+    def _channel_name(self, cid):
+        return next((c["name"] for c in self.all_channels() if c["id"] == cid), None)
+
     def _check_slots(self, path, body):
         """Refuse the slots Tunarr refuses."""
         for slot in (body.get("schedule") or {}).get("slots", []):
@@ -517,16 +532,27 @@ class World:
             return _json(self.programming.get(cid, empty))
         if method == "POST" and path == "/api/channels":
             ch = body["channel"]
-            self.created[ch["id"]] = ch
+            if any(c["number"] == ch["number"] for c in self.all_channels()):
+                raise _http_error(path, 500, f"Channel with number {ch['number']} already exists")
+            self._channel_step("create", ch["name"], path,
+                               lambda: self.created.update({ch["id"]: ch}))
             return _json(ch)
         if method == "POST" and path.startswith("/api/channels/") and path.endswith("/programming"):
+            cid = path.split("/")[3]
             self._check_slots(path, body)
-            self.programming[path.split("/")[3]] = body
+            self._channel_step("program", self._channel_name(cid), path,
+                               lambda: self.programming.update({cid: body}))
             return _json({})
         if method == "DELETE" and path.startswith("/api/channels/"):
             cid = path.split("/")[3]
-            self.existing_channels = [c for c in self.existing_channels if c["id"] != cid]
-            self.created.pop(cid, None)
+            name = self._channel_name(cid)
+            if name is None:
+                raise _http_error(path, 404)
+
+            def remove():
+                self.existing_channels = [c for c in self.existing_channels if c["id"] != cid]
+                self.created.pop(cid, None)
+            self._channel_step("delete", name, path, remove)
             return _json({})
         if method == "GET" and path == "/api/xmltv.xml":
             return _Response(self.xmltv().encode())

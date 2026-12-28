@@ -229,7 +229,7 @@ def probe_and_deploy(extra_args=None):
     step("Deploying channels...")
     result = run(["create.py"] + extra)
     if result.returncode != 0:
-        error("Deploy failed.")
+        error("Deploy did not finish cleanly - some channels may be missing. See the output above.")
         return False
 
     success("Channels deployed.")

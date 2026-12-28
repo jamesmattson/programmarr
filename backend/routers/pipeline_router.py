@@ -1,5 +1,6 @@
 import asyncio
 import concurrent.futures
+import contextlib
 import json
 import os
 import re
@@ -138,6 +139,10 @@ async def _stream(script: str, args: list[str], tag: str) -> AsyncGenerator[str,
             yield f"data: {json.dumps({'type': 'line', 'text': line})}\n\n"
         await proc.wait()
     except Exception as e:
+        # Nobody reads its output any more: don't leave it running behind a 'done'.
+        with contextlib.suppress(ProcessLookupError):   # already ended
+            proc.kill()
+        await proc.wait()
         msg = f"{script} stream failed: {e}"
         yield f"data: {json.dumps({'type': 'line', 'text': msg})}\n\n"
         yield f"data: {json.dumps({'type': 'done', 'returncode': -1, 'error': msg})}\n\n"
@@ -196,6 +201,29 @@ async def _locked_stream(script: str, args: list[str], tag: str) -> AsyncGenerat
     finally:
         if tag == "deploy" and not cleared:
             library_cache.invalidate()
+
+
+_running_deploys: set[asyncio.Task] = set()   # asyncio itself only keeps weak references
+
+
+async def _detached(gen: AsyncGenerator[str, None]) -> AsyncGenerator[str, None]:
+    """Pass a deploy's stream on, but run it to its end even if the browser goes away:
+    closing it half way would release deploy_lock with create.py still changing Tunarr,
+    and leave what it made out of channels.json."""
+    queue: asyncio.Queue = asyncio.Queue()
+
+    async def pump():
+        try:
+            async for chunk in gen:
+                queue.put_nowait(chunk)
+        finally:
+            queue.put_nowait(None)
+
+    task = asyncio.create_task(pump())
+    _running_deploys.add(task)
+    task.add_done_callback(_running_deploys.discard)
+    while (chunk := await queue.get()) is not None:
+        yield chunk
 
 
 class ExportOptions(BaseModel):
@@ -2179,7 +2207,7 @@ async def run_deploy(from_channel: Optional[str] = Query(None), protected: str =
         args += ["--from", from_channel]
     if protected:
         args += ["--protect", protected]
-    return _sse(_locked_stream("create.py", args, "deploy"))
+    return _sse(_detached(_locked_stream("create.py", args, "deploy")))
 
 
 class DeployRequest(BaseModel):
@@ -2188,7 +2216,36 @@ class DeployRequest(BaseModel):
     no_delete: bool = False
 
 
-def _reconcile_channels_json(protected_numbers: list[int]) -> None:
+def _read_deploy_result(name: str) -> dict | None:
+    """What create.py --result says it did (see create.RunResult).
+    None if there isn't one: it never got as far as changing Tunarr."""
+    try:
+        with open(DATA_DIR / name, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+def _take_deploy_result(name: str) -> dict | None:
+    """_read_deploy_result, removing the file."""
+    result = _read_deploy_result(name)
+    with contextlib.suppress(OSError):
+        (DATA_DIR / name).unlink()
+    return result
+
+
+def _undo_unfinished_channel(result: dict, tunarr_url: str) -> list[str]:
+    """Remove the channel create.py was busy with when it died. Returns lines to show."""
+    ch = result["in_progress"]
+    if not ch:
+        return []
+    if channel_engine.remove_failed_channel(tunarr_url, ch["id"]):
+        return [f"  Removed the unfinished channel #{ch['number']} {ch['name']}"]
+    return [f"  ! Could not remove the unfinished channel #{ch['number']} {ch['name']} from Tunarr — "
+            f"delete it there before trying again"]
+
+
+def _reconcile_channels_json(protected_numbers: list[int], result: dict | None = None) -> None:
     """Write channels.json to mirror what create.py ACTUALLY pushed, then clear staging files.
 
     The deployed set is deploy_temp.json — the selected, number-remapped subset that
@@ -2196,7 +2253,9 @@ def _reconcile_channels_json(protected_numbers: list[int]) -> None:
     the draft may still contain channels the user DESELECTED and pre-remap numbers.
       wipe (no protected) -> channels.json = deployed set.
       keep (protected)    -> channels.json = existing protected entries merged with deployed set.
-    Called ONLY after a successful create.py run.
+    `result` is what create.py says it did, when not everything worked: only what it
+    finished is recorded, plus old channels it hadn't deleted, and the draft is kept so
+    the user can retry. None = everything worked.
     """
     deployed_path = DATA_DIR / "deploy_temp.json"
     canon_path = DATA_DIR / "channels.json"
@@ -2205,9 +2264,16 @@ def _reconcile_channels_json(protected_numbers: list[int]) -> None:
     with open(deployed_path, encoding="utf-8") as f:
         deployed = json.load(f)
     deployed_channels = deployed.get("channels", [])
+    undeleted: list[dict] = []
+    if result is not None:
+        finished = {(c["number"], c["name"]) for c in result["done"]}
+        deployed_channels = [c for c in deployed_channels
+                             if (c.get("number"), c.get("name")) in finished]
+        deployed["channels"] = deployed_channels
+        undeleted = result["undeleted"]
 
-    if protected_numbers:
-        protected = set(protected_numbers)
+    if protected_numbers or undeleted:
+        protected = {*protected_numbers, *(c["number"] for c in undeleted)}
         try:
             with open(canon_path, encoding="utf-8") as f:
                 existing = json.load(f).get("channels", [])
@@ -2233,6 +2299,10 @@ def _reconcile_channels_json(protected_numbers: list[int]) -> None:
                 existing_ps = json.load(f)
         except Exception:
             existing_ps = {}
+    # An old channel still there stays the planner's, so a later deploy can delete it.
+    was_managed = set(existing_ps.get("managed_names") or [])
+    deployed_names += [c["name"] for c in undeleted
+                       if c["name"] in was_managed and c["name"] not in deployed_names]
     updated_ps = {**existing_ps, "managed_names": deployed_names}
     try:
         tmp = planner_state_path.with_suffix(".json.tmp")
@@ -2242,27 +2312,40 @@ def _reconcile_channels_json(protected_numbers: list[int]) -> None:
     except Exception:
         pass  # Non-fatal — deploy already succeeded
 
-    for p in (draft_path, deployed_path):
+    for p in ([deployed_path] if result is not None else [draft_path, deployed_path]):
         if p.exists():
             p.unlink()
 
 
 async def _deploy_and_reconcile(args: list[str], protected_numbers: list[int]):
-    """Stream create.py; reconcile channels.json from the deployed set on success.
+    """Stream create.py; reconcile channels.json from what it deployed.
 
     Reconcile runs BEFORE forwarding the terminal 'done' event so any client
-    acting on 'done' already sees a consistent channels.json.  A failed deploy
-    never writes channels.json.
+    acting on 'done' already sees a consistent channels.json.  A deploy that failed or
+    died part way records what it did get done (Tunarr really was wiped); one that
+    never touched Tunarr doesn't write channels.json.
     """
-    async for chunk in _locked_stream("create.py", args, "deploy"):
+    result_file = "deploy_result.json"
+    async for chunk in _locked_stream("create.py", [*args, "--result", result_file], "deploy"):
         if chunk.startswith("data: "):
             try:
                 payload = json.loads(chunk[6:].strip())
             except Exception:
                 payload = None
-            if payload and payload.get("type") == "done" and payload.get("returncode") == 0:
+            if payload and payload.get("type") == "start":
+                _take_deploy_result(result_file)   # a stale one; 'start' comes with the lock held
+            if payload and payload.get("type") == "done":
+                result = _take_deploy_result(result_file)
                 try:
-                    _reconcile_channels_json(protected_numbers)
+                    if payload.get("returncode") == 0:
+                        _reconcile_channels_json(protected_numbers)
+                    elif result is not None:
+                        _reconcile_channels_json(protected_numbers, result)
+                        cfg = _load_config()
+                        channel_engine.set_tunarr_auth_from_config(cfg)
+                        for line in await asyncio.to_thread(
+                                _undo_unfinished_channel, result, cfg.get("tunarr_url", "").rstrip("/")):
+                            yield f"data: {json.dumps({'type': 'line', 'text': line})}\n\n"
                 except Exception as e:
                     yield f"data: {json.dumps({'type': 'line', 'text': f'WARNING: reconcile failed: {e}'})}\n\n"
         yield chunk
@@ -2294,7 +2377,7 @@ async def run_deploy_selective(req: DeployRequest):
         args.append("--no-delete")
     if req.protected_numbers:
         args += ["--protect", ",".join(str(n) for n in req.protected_numbers)]
-    return _sse(_deploy_and_reconcile(args, req.protected_numbers))
+    return _sse(_detached(_deploy_and_reconcile(args, req.protected_numbers)))
 
 
 @router.get("/pipeline/draft")
@@ -2462,6 +2545,87 @@ def deploy_preview(req: DeployPreviewRequest = DeployPreviewRequest()):
     }
 
 
+SURGICAL_CREATE = "surgical_create_temp.json"   # the channels create.py has to make
+SURGICAL_RESULT = "surgical_result.json"        # where it says how that went
+
+
+def _name_key(name) -> str:
+    return (name or "").strip().lower()
+
+
+class SurgicalPlan:
+    """An Add/Edit deploy: the draft against what's deployed, and what of it is still to do."""
+
+    def __init__(self):
+        self.desired, self.deployed, prior_managed = _load_deploy_inputs()
+        with open(DATA_DIR / "channels.draft.json", encoding="utf-8") as f:
+            self.draft = json.load(f)
+        self.diff = channel_engine.classify_channels(self.desired, self.deployed, prior_managed)
+        # Still to do, by name key; a step that works takes its channel out.
+        self.to_create = {_name_key(ch.get("name")): ch for ch in self.diff["create"]}
+        self.to_update = {_name_key(it["deployed"].get("name")): it["deployed"]   # what's there now
+                          for it in self.diff["update"]}
+        self.to_delete = {_name_key(ch.get("name")): ch for ch in self.diff["delete"]}
+        # Tunarr's channel list, when the result is an old one: what it says was made only
+        # counts if it's still there.
+        self.in_tunarr: list[dict] | None = None
+
+    def was_interrupted(self) -> bool:
+        """True if a deploy of this same draft made channels that never got recorded (the app
+        was killed, or saving failed): create.py's input and result are only both here then."""
+        try:
+            with open(DATA_DIR / SURGICAL_CREATE, encoding="utf-8") as f:
+                asked = json.load(f)["channels"]
+        except (OSError, ValueError):
+            return False
+        return (DATA_DIR / SURGICAL_RESULT).exists() and all(ch in self.desired for ch in asked)
+
+    def settle_creates(self) -> dict | None:
+        """Take what create.py finished off the to-do list. Returns its result, if any."""
+        result = _read_deploy_result(SURGICAL_RESULT)
+        for ch in result["done"] if result else []:
+            if self.in_tunarr is None or any(
+                    c.get("number") == ch["number"] and channel_engine.same_channel_name(c.get("name"), ch["name"])
+                    for c in self.in_tunarr):
+                self.to_create.pop(_name_key(ch["name"]), None)
+        return result
+
+    def record(self) -> str | None:
+        """Write channels.json and managed_names to match what was done; returns a warning
+        to show, if any. The new channels.json contains:
+          • all desired channels (create + update + unchanged — from the draft)
+          • all foreign channels (hand-authored, absent from desired, NOT in
+            prior_managed — must be preserved untouched)
+          • for what is still to do, what Tunarr has instead (invariant 3 of the route)
+        Existing channels (update + unchanged) keep their DEPLOYED number; only genuine
+        new (create) channels use their draft number. (See merge_deployed_numbers.)
+        create.py's input and result go only once that is saved, so a retry can still use them.
+        """
+        self.settle_creates()
+        planned = [ch for ch in self.desired if _name_key(ch.get("name")) not in self.to_create]
+        channels = channel_engine.merge_deployed_numbers(
+            [ch for ch in planned if _name_key(ch.get("name")) not in self.to_update], self.deployed)
+        channels += [*self.to_update.values(), *self.to_delete.values(), *self.diff["foreign"]]
+        channels.sort(key=lambda c: c.get("number", 0))
+        tmp = DATA_DIR / "channels.json.tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"channels": channels, "orphaned": [], "suggested_channels": []},
+                      f, indent=2, ensure_ascii=False)
+        tmp.replace(DATA_DIR / "channels.json")
+        for name in (SURGICAL_RESULT, SURGICAL_CREATE):
+            with contextlib.suppress(OSError):
+                (DATA_DIR / name).unlink()
+
+        # Persist managed_names so future surgical deploys know which channels
+        # were planner-built (provenance for delete safety).
+        names = [ch["name"].strip() for ch in [*planned, *self.to_delete.values()] if ch.get("name")]
+        try:
+            save_planner_state({**get_planner_state(), "managed_names": names})
+        except HTTPException as e:
+            return f"  WARNING: could not update planner_state.json managed_names: {e.detail}"
+        return None
+
+
 class SurgicalDeployRequest(BaseModel):
     # No extra parameters needed: desired = draft, deployed = channels.json.
     # These flags mirror DeployRequest for the cascade.
@@ -2488,30 +2652,15 @@ async def run_surgical_deploy():
       1. Live channels are NEVER in the delete bucket — they land in update-in-place.
       2. Orphan channels (in Tunarr but absent from channels.json) are outside both
          input sets and are never touched.
+      3. channels.json records what Tunarr has: a create that didn't happen is left out,
+         an update that didn't keeps its old entry, a delete that didn't stays. The draft
+         is then kept, and deploying it again does just those.
 
-    Holds scheduler.deploy_lock for the full operation.
+    Holds scheduler.deploy_lock for the full operation, reading its inputs included: an
+    earlier deploy may have changed them while this one waited.
     """
-    # Load draft_data separately (we need the full structure for the create step).
+    _load_deploy_inputs()   # 404 without a draft
     draft_path = DATA_DIR / "channels.draft.json"
-    if not draft_path.exists():
-        raise HTTPException(404, "channels.draft.json not found — compose a lineup first")
-    with open(draft_path, encoding="utf-8") as f:
-        draft_data = json.load(f)
-
-    desired, deployed, prior_managed = _load_deploy_inputs()
-    canon_path = DATA_DIR / "channels.json"
-
-    # Also reload planner_state for the managed_names merge after deploy.
-    planner_state_path = DATA_DIR / "planner_state.json"
-    planner_state: dict = {}
-    if planner_state_path.exists():
-        try:
-            with open(planner_state_path, encoding="utf-8") as f:
-                planner_state = json.load(f)
-        except Exception:
-            planner_state = {}
-
-    diff = channel_engine.classify_channels(desired, deployed, prior_managed)
 
     cfg = _load_config()
     tunarr_url = cfg.get("tunarr_url", "").rstrip("/")
@@ -2526,17 +2675,37 @@ async def run_surgical_deploy():
             return f"data: {json.dumps({'type': 'line', 'text': text})}\n\n"
 
         yield f"data: {json.dumps({'type': 'start', 'cmd': 'surgical-deploy', 'log': 'surgical'})}\n\n"
-        yield _emit(f"Surgical deploy: {len(diff['create'])} create, {len(diff['delete'])} delete, "
-                    f"{len(diff['update'])} update, {len(diff['unchanged'])} unchanged, "
-                    f"{len(diff['foreign'])} foreign (untouched)")
 
         errors: list[str] = []
+        warning = None
+        started = False     # nothing is recorded before this
 
-        # Clear the editor's library cache however this ends — finished, an error mid-way,
-        # or the browser going away (the generator is closed at a yield): any of these may
-        # already have changed what is deployed.
-        try:
-            async with scheduler.deploy_lock:
+        async with scheduler.deploy_lock:
+            try:
+                if not draft_path.exists():
+                    raise channel_engine.ChannelEngineError(
+                        "nothing left to deploy — another deploy already finished this lineup")
+                plan = SurgicalPlan()
+                if plan.was_interrupted():
+                    yield _emit("Picking up a deploy that was interrupted…")
+                    channels = await asyncio.to_thread(channel_engine.api, tunarr_url, "GET", "/api/channels")
+                    if not isinstance(channels, list):
+                        raise channel_engine.ChannelEngineError(
+                            "could not read Tunarr's channel list — nothing was changed, try again")
+                    plan.in_tunarr = channels
+                    result = plan.settle_creates()
+                    if result:
+                        for line in await asyncio.to_thread(_undo_unfinished_channel, result, tunarr_url):
+                            yield _emit(line)
+                    plan.record()
+                    plan = SurgicalPlan()
+                _take_deploy_result(SURGICAL_RESULT)   # some other deploy's
+
+                diff = plan.diff
+                yield _emit(f"Surgical deploy: {len(diff['create'])} create, {len(diff['delete'])} delete, "
+                            f"{len(diff['update'])} update, {len(diff['unchanged'])} unchanged, "
+                            f"{len(diff['foreign'])} foreign (untouched)")
+
                 # ── 0. Build Tunarr library index once for all updates ────────────
                 # Hoisted out of the per-channel closure so the index is fetched only once
                 # regardless of how many channels need updating (Fix 3 — efficiency).
@@ -2550,6 +2719,8 @@ async def run_surgical_deploy():
                     movie_map_shared, show_map_shared, id_index_shared = {}, {}, None
 
                 franchise_index_shared = channel_engine.load_franchise_index(DATA_DIR)
+
+                started = True
 
                 # ── 1. Updates in place ───────────────────────────────────────────
                 for item in diff["update"]:
@@ -2586,10 +2757,11 @@ async def run_surgical_deploy():
 
                     try:
                         missing = await asyncio.to_thread(_do_update)
+                        plan.to_update.pop(_name_key(name))
                         if missing:
                             yield _emit(f"    WARNING: {len(missing)} titles not found in library: {', '.join(missing[:5])}")
                         yield _emit(f"  ✓ Updated #{num} {name}")
-                    except channel_engine.ChannelEngineError as e:
+                    except Exception as e:
                         errors.append(f"#{num} {name}: {e}")
                         yield _emit(f"  ! Error updating #{num} {name}: {e}")
 
@@ -2599,32 +2771,44 @@ async def run_surgical_deploy():
                     name = dep_ch.get("name", "")
                     yield _emit(f"  Deleting #{num} {name}…")
 
-                    def _do_delete(n=num):
-                        tunarr_ch = channel_engine.find_channel_by_number(tunarr_url, n)
-                        if tunarr_ch:
-                            channel_engine.api(tunarr_url, "DELETE", f"/api/channels/{tunarr_ch['id']}")
-                        return tunarr_ch is not None
+                    def _do_delete(n=num, own_name=name):
+                        """Returns why there was nothing to delete, or None once deleted."""
+                        channels = channel_engine.api(tunarr_url, "GET", "/api/channels")
+                        if not isinstance(channels, list):
+                            raise channel_engine.ChannelEngineError("could not read Tunarr's channel list")
+                        tunarr_ch = next((c for c in channels if c.get("number") == n), None)
+                        if not tunarr_ch:
+                            return "not in Tunarr — skipped"
+                        if not channel_engine.same_channel_name(tunarr_ch.get("name"), own_name):
+                            return f"is now '{tunarr_ch.get('name')}' in Tunarr, not ours — left alone"
+                        if not channel_engine.delete_from_tunarr(
+                                tunarr_url, f"/api/channels/{tunarr_ch['id']}"):
+                            raise channel_engine.ChannelEngineError("Tunarr did not delete the channel")
+                        return None
 
                     try:
-                        found = await asyncio.to_thread(_do_delete)
-                        if not found:
-                            yield _emit(f"    (#{num} not in Tunarr — skipped)")
-                        yield _emit(f"  ✓ Deleted #{num} {name}")
+                        gone = await asyncio.to_thread(_do_delete)
+                        plan.to_delete.pop(_name_key(name))
+                        if gone:
+                            yield _emit(f"    (#{num} {gone})")
+                        yield _emit(f"  ✓ Deleted #{num} {name}" if not gone else
+                                    f"  ✓ #{num} {name} is no longer in the lineup")
                     except Exception as e:
                         errors.append(f"delete #{num} {name}: {e}")
                         yield _emit(f"  ! Error deleting #{num} {name}: {e}")
 
                 # ── 3. Creates — run via create.py on a temp file ─────────────────
                 if diff["create"]:
-                    create_temp = DATA_DIR / "surgical_create_temp.json"
-                    create_data = {**draft_data, "channels": diff["create"]}
+                    create_temp = DATA_DIR / SURGICAL_CREATE
+                    create_data = {**plan.draft, "channels": diff["create"]}
                     with open(create_temp, "w", encoding="utf-8") as f:
                         json.dump(create_data, f, indent=2, ensure_ascii=False)
                     yield _emit(f"  Creating {len(diff['create'])} new channel(s) via create.py…")
 
                     collected: list[str] = []
                     create_ok = False
-                    async for chunk in _stream("create.py", ["--json", "surgical_create_temp.json", "--no-delete"], "surgical_create"):
+                    async for chunk in _stream("create.py", ["--json", SURGICAL_CREATE, "--no-delete",
+                                                             "--result", SURGICAL_RESULT], "surgical_create"):
                         if chunk.startswith("data: "):
                             try:
                                 payload = json.loads(chunk[6:].strip())
@@ -2632,65 +2816,48 @@ async def run_surgical_deploy():
                                     collected.append(payload["text"])
                                     yield chunk
                                 elif payload.get("type") == "done":
+                                    # Not forwarded: the client takes the last 'done' it saw as
+                                    # the outcome, and this one is not the end of the deploy.
                                     create_ok = payload.get("returncode") == 0
-                                    yield chunk
                             except Exception:
                                 yield chunk
                         else:
                             yield chunk
 
-                    if create_temp.exists():
-                        create_temp.unlink()
-
-                    if not create_ok:
-                        errors.append("create.py failed for new channels")
+                    result = plan.settle_creates()
+                    if create_ok:
+                        plan.to_create.clear()
+                    else:
+                        errors.append("not created: " + ", ".join(
+                            f"#{c['number']} {c['name']}" for c in plan.to_create.values())
+                            if plan.to_create else "create.py ended with an error")
+                        if result:
+                            for line in await asyncio.to_thread(_undo_unfinished_channel, result, tunarr_url):
+                                yield _emit(line)
 
                 # Tunarr keeps a deleted channel's custom show; clear those out.
                 if diff["delete"]:
                     await asyncio.to_thread(channel_engine.sweep_custom_shows, tunarr_url)
+            except Exception as e:
+                # Whatever broke, the client still needs its 'done'.
+                errors.append(str(e))
+                yield _emit(f"  ! Deploy stopped: {e}")
+            finally:
+                # However this ends — finished, an error mid-way, or cut off — what is deployed
+                # may have changed: clear the editor's library cache and record what was done.
+                # No awaits or yields here, or it wouldn't run when cut off.
+                library_cache.invalidate()
+                if started:
+                    try:
+                        warning = plan.record()
+                        # Clear the draft, unless something in it still has to be done.
+                        if not (errors or plan.to_create or plan.to_update or plan.to_delete):
+                            draft_path.unlink(missing_ok=True)
+                    except Exception as e:
+                        errors.append(f"could not save channels.json: {e}")
 
-                # ── 4. Write channels.json — merge all buckets ────────────────────
-                # The new channels.json contains:
-                #   • all desired channels (create + update + unchanged — from the draft)
-                #   • all foreign channels (hand-authored, absent from desired, NOT in
-                #     prior_managed — must be preserved untouched)
-                # Channels in diff["delete"] are intentionally excluded (they're not in desired).
-                #
-                # Existing channels (update + unchanged) keep their DEPLOYED number; only genuine
-                # new (create) channels use their draft number. (See merge_deployed_numbers.)
-                new_managed = channel_engine.merge_deployed_numbers(desired, deployed)
-
-                # Append foreign channels — they were not in desired but must be kept.
-                new_managed.extend(diff["foreign"])
-
-                new_managed.sort(key=lambda c: c.get("number", 0))
-                out_data = {
-                    "channels": new_managed,
-                    "orphaned": [],
-                    "suggested_channels": [],
-                }
-                with open(canon_path, "w", encoding="utf-8") as f:
-                    json.dump(out_data, f, indent=2, ensure_ascii=False)
-
-                # Persist managed_names so future surgical deploys know which channels
-                # were planner-built (provenance for delete safety).
-                new_managed_names = [(ch.get("name") or "").strip() for ch in desired if ch.get("name")]
-                updated_planner_state = {**planner_state, "managed_names": new_managed_names}
-                try:
-                    tmp = planner_state_path.with_suffix(".json.tmp")
-                    with open(tmp, "w", encoding="utf-8") as f:
-                        json.dump(updated_planner_state, f, indent=2, ensure_ascii=False)
-                    tmp.replace(planner_state_path)
-                except Exception as e:
-                    # Non-fatal — log but don't fail the deploy.
-                    yield _emit(f"  WARNING: could not update planner_state.json managed_names: {e}")
-
-                # Clear the draft.
-                if draft_path.exists():
-                    draft_path.unlink()
-        finally:
-            library_cache.invalidate()
-
+        if warning:
+            yield _emit(warning)
         if errors:
             yield _emit(f"Completed with {len(errors)} error(s): {'; '.join(errors)}")
             yield f"data: {json.dumps({'type': 'done', 'returncode': 1, 'log': 'surgical'})}\n\n"
@@ -2700,7 +2867,7 @@ async def run_surgical_deploy():
                         f"{len(diff['foreign'])} foreign kept")
             yield f"data: {json.dumps({'type': 'done', 'returncode': 0, 'log': 'surgical'})}\n\n"
 
-    return _sse(_stream_surgical())
+    return _sse(_detached(_stream_surgical()))
 
 
 @router.post("/pipeline/images")
