@@ -19,7 +19,7 @@ You **compose** the lineup in a **Planner**: pick the genres, decades, studios, 
 
 Channels can also be **self-maintaining**: mark one "live" and Programmarr re-checks it against your library on a schedule and patches it in place — new episodes and new franchise films appear on their own, no redeploy.
 
-**Requires:** [Tunarr](https://github.com/chrisbenincasa/tunarr) **1.x** + **Plex**
+**Requires:** [Tunarr](https://github.com/chrisbenincasa/tunarr) **1.x or 2026.x** + **Plex**
 
 > **Plex only.** Programmarr reads your library metadata from the Plex API, so it needs a
 > Plex-backed source in Tunarr. Jellyfin and Emby aren't supported yet — if a Tunarr has no
@@ -241,7 +241,9 @@ On a 156-channel server that's about 12 MB and takes ~20 seconds. The **3 most r
 kept; older ones are removed automatically. Probe/dry runs never write one.
 
 **This is a safety net, not a feature** — there's no restore button yet. If you need to go
-back, the file is plain JSON once unzipped, containing everything Tunarr's API needs:
+back, the file is plain JSON once unzipped. It holds what was in each channel's lineup at the
+time, movies and TV episodes alike. Anything the channel had that wasn't in that lineup isn't in
+the file, and neither are Tunarr custom shows:
 
 ```bash
 gunzip -c data/tunarr_backup_20260819T195358Z.json.gz > lineup.json

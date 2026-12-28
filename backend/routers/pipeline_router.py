@@ -2240,7 +2240,7 @@ def _undo_unfinished_channel(result: dict, tunarr_url: str) -> list[str]:
     if not ch:
         return []
     if channel_engine.remove_failed_channel(tunarr_url, ch["id"]):
-        return [f"  Removed the unfinished channel #{ch['number']} {ch['name']}"]
+        return [f"  Cleared the unfinished channel #{ch['number']} {ch['name']}"]
     return [f"  ! Could not remove the unfinished channel #{ch['number']} {ch['name']} from Tunarr — "
             f"delete it there before trying again"]
 
@@ -2642,11 +2642,11 @@ async def run_surgical_deploy():
     Classifies each channel as create / delete / update-in-place / unchanged
     using channel_engine.classify_channels, then executes the minimum set of
     Tunarr operations:
-      - create  → channels.json is written first, then create.py deploys just
-                  those channels (via a temp file).
+      - create  → create.py deploys just those channels (via a temp file).
       - delete  → removed from Tunarr and from channels.json.
       - update  → update_channel_in_place (preserves Tunarr id + Plex DVR mapping).
       - unchanged → no Tunarr calls.
+    channels.json is written after all of these, from what was really done.
 
     Invariants (enforced by classify_channels + route):
       1. Live channels are NEVER in the delete bucket — they land in update-in-place.

@@ -312,6 +312,7 @@ class World:
         self.custom_shows = dict(custom_shows or {})
         self._custom_shows_made = 0
         self.old_tunarr = old_tunarr
+        self.lineup_fits = None     # how many of a channel's programs air; None = all
         self.broken = {}
         self.broken_channels = {}
         self.dvr_mapped = list(dvr_mapped if dvr_mapped is not None else ["10", "11"])
@@ -506,6 +507,11 @@ class World:
             if self.custom_shows.pop(sid, None) is None:
                 raise _http_error(path, 404)
             return _json({"id": sid})
+        if method == "GET" and path.endswith("/programs"):
+            sid = path.split("/")[3]      # one that is gone gets an empty list, not a 404
+            programs = self.custom_shows.get(sid, {"programs": []})["programs"]
+            return _json([{"type": "custom", "id": p["id"], "program": {}, "customShowId": sid,
+                           "index": i} for i, p in enumerate(programs)])
         raise AssertionError(f"unexpected Tunarr request: {method} {path}")
 
     def _tunarr(self, method, path, body):
@@ -529,7 +535,11 @@ class World:
         if method == "GET" and path.startswith("/api/channels/") and path.endswith("/programming"):
             cid = path.split("/")[3]
             empty = {"programs": {}, "lineup": [], "totalPrograms": 0}
-            return _json(self.programming.get(cid, empty))
+            saved = self.programming.get(cid, empty)
+            if isinstance(saved.get("programs"), list):     # as POSTed; Tunarr lists what airs
+                saved = {**programming_payload(saved["programs"][:self.lineup_fits]),
+                         "schedule": saved["schedule"]}
+            return _json(saved)
         if method == "POST" and path == "/api/channels":
             ch = body["channel"]
             if any(c["number"] == ch["number"] for c in self.all_channels()):

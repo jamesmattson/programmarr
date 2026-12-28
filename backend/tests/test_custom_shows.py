@@ -338,3 +338,121 @@ def test_live_update_swaps_the_show(app, world):
     app.write("channels.json", {"channels": [{**DIE_HARD, "live": True}]})
     assert scheduler._run_cycle_blocking(apply=True)["changes"][0]["applied"]
     assert set(w.custom_shows) == {_movie_slot(w)["customShowId"]}
+
+
+# ── Live channels: has it changed? ─────────────────────────────────────────────
+
+BIG = ["Frasier", "Die Hard", "Aliens", "Airplane!", "Mad Max"]
+
+
+@pytest.fixture
+def live(app, world, monkeypatch):
+    """A live channel just deployed with more than Tunarr's lineup has room for: Frasier
+    and the first movie air. Returns (world, cycle); cycle(content) runs one cycle."""
+    import scheduler
+    w = world()
+
+    def cycle(content=BIG, apply=True, **extra):
+        app.write("channels.json", {"channels": [{"number": 1, "name": "Movies", "shuffle": "ordered",
+                                                  "live": True, "content": list(content), **extra}]})
+        w.requests.clear()
+        return asyncio.run(scheduler.run_cycle(apply=apply, only=1))
+    w.lineup_fits = 1 + sum(p["program"]["show"]["title"] == "Frasier"
+                            for p in w.servers[0].tunarr_episodes)
+    monkeypatch.setattr(scheduler, "deploy_lock", asyncio.Lock())
+    assert cycle()["changed"] == 1
+    return w, cycle
+
+
+def _contents_reads(world):
+    return [r for r in world.requests if "/api/custom-shows/" in r["url"] and r["method"] == "GET"]
+
+
+def test_unchanged_big_movie_channel_is_left_alone(live):
+    w, cycle = live
+    for apply in (True, False):
+        summary = cycle(apply=apply)
+        assert summary["changes"] == summary["skipped"] == [] and w.writes() == []
+        assert len(_contents_reads(w)) == 1
+
+
+@pytest.mark.parametrize("content,added,removed", [
+    (BIG + ["Caddyshack"], 1, 0),
+    (BIG[:-1], 0, 1),                                   # one that wasn't airing
+    ([*BIG[:-1], "Caddyshack"], 1, 1),
+])
+def test_movie_changes_are_seen_and_counted(live, content, added, removed):
+    w, cycle = live
+    for apply in (False, True):                         # a dry run says the same
+        change, = cycle(content, apply=apply)["changes"]
+        assert (change["added_count"], change["removed_count"]) == (added, removed)
+    assert cycle(content)["changes"] == []
+
+
+def test_tv_changes_are_seen(live):
+    w, cycle = live
+    episodes = w.lineup_fits - 1
+    change, = cycle(BIG[1:], apply=False)["changes"]
+    assert (change["added_count"], change["removed_count"]) == (0, episodes)
+    change, = cycle([*BIG, "Cheers"], apply=False)["changes"]
+    assert change["added"][0].startswith("Cheers") and change["removed_count"] == 0
+
+
+@pytest.mark.parametrize("broken", [500, 503, None, "object", "ids"])
+def test_unreadable_custom_show_skips_the_channel(live, monkeypatch, broken):
+    w, cycle = live
+    if isinstance(broken, str):
+        shape = {"object": {"total": 0, "result": []}, "ids": [{"type": "custom"}]}[broken]
+        real = channel_engine.api
+        monkeypatch.setattr(channel_engine, "api", lambda url, method, path, *a, **k: shape
+                            if path.endswith("/programs") and "custom-shows" in path
+                            else real(url, method, path, *a, **k))
+    else:
+        w.broken[("GET", f"/api/custom-shows/{_movie_slot(w)['customShowId']}/programs")] = broken
+    summary = cycle([*BIG, "Caddyshack"])
+    assert [s["reason"] for s in summary["skipped"]] == ["could not read programming"]
+    assert summary["changes"] == [] and w.writes() == []
+
+
+@pytest.mark.parametrize("status", [200, 404])
+def test_deleted_custom_show_is_made_again(live, status):
+    """Tunarr keeps airing the lineup it already has, so the ids alone still match."""
+    w, cycle = live
+    w.lineup_fits = None
+    sid = _movie_slot(w)["customShowId"]
+    del w.custom_shows[sid]
+    if status == 404:
+        w.broken[("GET", f"/api/custom-shows/{sid}/programs")] = 404
+    assert cycle()["changes"][0]["applied"]
+    assert _movie_slot(w)["customShowId"] in w.custom_shows
+    assert cycle()["changes"] == []
+
+
+def test_custom_show_made_by_tunarrs_upgrade_is_read_but_never_deleted(live):
+    w, cycle = live
+    sid = _movie_slot(w)["customShowId"]
+    w.custom_shows["theirs"] = {**w.custom_shows.pop(sid), "name": "Movies Movies"}
+    _movie_slot(w)["customShowId"] = "theirs"
+    before = json.dumps(w.custom_shows["theirs"])
+    assert cycle()["changes"] == [] and w.writes() == []
+    assert cycle([*BIG, "Caddyshack"])["changes"][0]["applied"]
+    assert json.dumps(w.custom_shows["theirs"]) == before
+
+
+def test_only_one_custom_show_is_read(live):
+    w, cycle = live
+    slots = w.programming[CID]["schedule"]["slots"]
+    slots.append({**_movie_slot(w), "id": "another", "customShowId": "another"})
+    assert cycle()["changes"] == [] and len(_contents_reads(w)) == 1
+
+
+@pytest.mark.parametrize("kind", ["tv", "timeline", "old_tunarr"])
+def test_channels_without_a_custom_show_need_no_extra_request(live, kind):
+    w, cycle = live
+    w.lineup_fits = None
+    w.old_tunarr = kind == "old_tunarr"
+    content = ["Frasier"] if kind == "tv" else [*BIG, "Caddyshack"]
+    extra = {"playback": {"structure": "timeline"}} if kind == "timeline" else {}
+    assert cycle(content, **extra)["changes"][0]["applied"]
+    assert cycle(content, **extra)["changes"] == []
+    assert w.writes() == [] and _contents_reads(w) == []

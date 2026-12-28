@@ -445,7 +445,7 @@ def test_leftovers_of_another_draft_are_ignored(app, killed):
     draft["channels"][2]["content"] = ["Aliens"]      # New1 is not what that deploy made
     app.write("channels.draft.json", draft)
     code, out = _surgical(app)
-    assert "interrupted" not in out and "Removed the unfinished" not in out
+    assert "interrupted" not in out and "Cleared the unfinished" not in out
     assert code == 1 and "New1" not in _record(app)
     assert app.read("surgical_result.json") is None
 
@@ -610,7 +610,7 @@ def _die_at(monkeypatch, name, programmed=False):
 def test_surgical_when_create_py_dies_part_way(app, edit, monkeypatch, programmed):
     revive = _die_at(monkeypatch, "New2", programmed)
     code, out = _surgical(app)
-    assert code == 1 and "not created: #9 New2" in out and "Removed the unfinished channel #9 New2" in out
+    assert code == 1 and "not created: #9 New2" in out and "Cleared the unfinished channel #9 New2" in out
     assert _numbers(_record(app).values()) == {"Up1": 1, "Up2": 2, "Hand": 5, "New1": 8}
     assert "New2" not in _names(edit) | _show_owners(edit)
     revive()

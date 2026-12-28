@@ -1539,6 +1539,21 @@ def find_channel_by_number(tunarr_url, number):
     return None
 
 
+def _custom_show_program_ids(tunarr_url, show_id):
+    """The ids of every program in a custom show, or None if they can't be read. Empty when
+    the show is gone: Tunarr answers that with an empty list (its API also allows a 404)."""
+    failure = {}
+    programs = api(tunarr_url, "GET", f"/api/custom-shows/{show_id}/programs", failure=failure)
+    if failure.get("status") == 404:
+        return set()
+    if failure:
+        print(failure["message"])
+    if not isinstance(programs, list) or not all(
+            isinstance(p, dict) and isinstance(p.get("id"), str) for p in programs):
+        return None
+    return {p["id"] for p in programs}
+
+
 def read_channel_programming(tunarr_url, channel_id):
     """Return the set of program IDs currently scheduled on a channel, or None on error.
 
@@ -1546,14 +1561,26 @@ def read_channel_programming(tunarr_url, channel_id):
     program ID (the same id-space as build_library_index's p["id"]), so its keys are
     the current content set. Falls back to distinct content lineup ids if absent.
     This set is the "current" side of the scheduler's change-detection diff.
+
+    That only covers what airs in the ~30 days Tunarr lays out. Movies played from a
+    custom show (whoever made it) can be more than fit, so all it holds is added. If the
+    custom show is gone or empty the set is empty, so the channel counts as changed and
+    the update rebuilds it. We schedule one custom show per channel, so only one is read.
     """
     pr = api(tunarr_url, "GET", f"/api/channels/{channel_id}/programming")
     if not pr:
         return None
     programs = pr.get("programs")
     if isinstance(programs, dict):
-        return set(programs.keys())
-    return {i["id"] for i in pr.get("lineup", []) if i.get("type") == "content" and i.get("id")}
+        current = set(programs.keys())
+    else:
+        current = {i["id"] for i in pr.get("lineup", []) if i.get("type") == "content" and i.get("id")}
+    show_id = next((s.get("customShowId") for s in (pr.get("schedule") or {}).get("slots") or []
+                    if s.get("type") == "custom-show"), None)
+    if not show_id:
+        return current
+    contents = _custom_show_program_ids(tunarr_url, show_id)
+    return current | contents if contents else contents
 
 
 def update_channel_in_place(tunarr_url, number, shuffle, resolved, pad_ms=0, expected_name=None, playback=None):
