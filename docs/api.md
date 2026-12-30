@@ -55,14 +55,18 @@ change; don't restate it back into `CLAUDE.md`.
 | POST | `/api/pipeline/deploy` | SSE-stream `create.py` on `channels.json`; query params: `from_channel` (deploy only this number and up), `protected` (comma-separated channel numbers to preserve), `no_delete` (bool). Doesn't write `channels.json`. |
 | POST | `/api/pipeline/deploy-selective` | **Nuke.** JSON body `DeployRequest{selections, protected_numbers, no_delete}`; reads **`channels.draft.json`**, filters to selected entries, writes `deploy_temp.json`, SSE-streams `create.py --result`. On `returncode=0`, `_reconcile_channels_json` writes `channels.json` from the deployed set and removes the draft. If some channels failed or `create.py` died after it began changing Tunarr, only what was done is recorded and the draft is kept; if Tunarr was never touched, nothing is written. 404 without a draft. |
 | POST | `/api/pipeline/surgical-deploy` | **Add/Edit.** No body. SSE-streams the smallest set of changes that turns `channels.json` into **`channels.draft.json`**: update in place, delete, create (through `create.py --no-delete`). A failed create is left out of `channels.json`, a failed update keeps its old entry, a failed delete keeps its entry. If anything failed, `returncode=1` and the draft is kept, so running it again does the rest. A deploy cut off by the app being killed is picked up on the next run of the same draft. 404 without a draft, 400 if Tunarr not configured. |
-| POST | `/api/pipeline/images` | SSE-stream `fetch_images.py --apply` |
+| POST | `/api/pipeline/images` | SSE-stream `fetch_images.py --apply`. Skips a number whose Tunarr channel has a different name. |
 | POST | `/api/pipeline/sync` | SSE-stream `sync_plex.py` |
 
 **Deploy streams.** `deploy`, `deploy-selective` and `surgical-deploy` run to the end even if the
 client disconnects, and hold `deploy_lock` until then. Each ends in one `done` event; its
 `returncode` is non-zero if any channel failed or couldn't be deleted. A channel with none of its
-titles in the library is skipped, not failed. The web app runs `images` and `sync` only after a
-deploy that returned 0.
+titles in the library is skipped, not failed. If `deploy-selective` or
+`surgical-deploy` failed for some channels but ran to its end, saved `channels.json`, and created
+(or updated) at least one, `done` also has `partial: true` and `failed: [{number, name}]`, the
+channels that couldn't be created, updated or deleted. The web app runs `images` and `sync` only
+after a deploy that returned 0 or was partial. (`create.py` itself, and so `deploy`, returns 3 for
+partial.)
 
 ## Recipe API Endpoints (`backend/routers/recipes_router.py`)
 

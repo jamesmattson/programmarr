@@ -24,8 +24,11 @@ All notable changes to Programmarr are documented here. This project follows
 
 ### Changed
 
-- **Channel art and the Plex sync are skipped after a failed deploy**, which now includes one
-  where only some channels failed.
+- **Channel art and the Plex sync still run when only some channels failed**, in the web app and
+  the CLI. The deploy still shows as failed, with the failed channels named. Both are skipped if
+  the deploy stopped before the end, or didn't create or update anything.
+- **Channel art leaves other people's channels alone.** If the Tunarr channel at a number has a
+  different name than the one in `channels.json`, its icon isn't touched.
 - **A deploy started in the web app finishes even if you close the browser.**
 
 ### Upgrade notes

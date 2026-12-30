@@ -11,7 +11,9 @@ Usage:
     python create.py --probe                # dry run, no changes
     python create.py --no-delete            # create without deleting existing
 
-Exits 1 if any channel failed, or couldn't be deleted; the others are still created.
+Exit codes: 0 = everything worked. 3 (EXIT_PARTIAL) = it ran to the end and created channels,
+but at least one other failed or couldn't be deleted. 1 = any other failure: it stopped before
+the end, or created nothing.
 """
 
 import argparse
@@ -45,6 +47,7 @@ from channel_engine import (
 
 CONFIG_FILE = "config.json"
 DEFAULT_CHANNELS_FILE = "channels.json"
+EXIT_PARTIAL = 3    # some channels created, some failed (argparse uses 2)
 
 
 # ── Config ─────────────────────────────────────────────────────────────────────
@@ -122,6 +125,7 @@ class RunResult:
 
     undeleted    channels the wipe hasn't deleted yet (at the end: couldn't delete)
     done         channels finished, or skipped because the library has none of their titles
+    created      how many of `done` were really created, not skipped
     failed       channels that failed
     in_progress  the channel being made, with its Tunarr id
     """
@@ -129,13 +133,14 @@ class RunResult:
     def __init__(self, path=None):
         self.path = path
         self.undeleted, self.done, self.failed, self.in_progress = [], [], [], None
+        self.created = 0
 
     def save(self):
         if not self.path:
             return
         try:
             with open(self.path + ".tmp", "w", encoding="utf-8") as f:
-                json.dump({"undeleted": self.undeleted, "done": self.done,
+                json.dump({"undeleted": self.undeleted, "done": self.done, "created": self.created,
                            "failed": self.failed, "in_progress": self.in_progress}, f)
             os.replace(self.path + ".tmp", self.path)
         except OSError as e:
@@ -402,6 +407,7 @@ def main():
         # Recorded before anything is printed: a print can be what kills a run (closed pipe).
         if not problem:
             result.done.append(entry)
+            result.created += 1
             result.in_progress = None
             result.save()
             ep_count = sum(len(r["programs"]) for r in resolved)
@@ -443,7 +449,7 @@ def main():
             print(f"  ... and {len(stats['missing_titles']) - 20} more")
 
     if result.failed or result.undeleted:
-        sys.exit(1)
+        sys.exit(EXIT_PARTIAL if result.created else 1)
 
 
 if __name__ == "__main__":

@@ -26,6 +26,7 @@ import scheduler  # noqa: E402  (backend/ on sys.path) — shared deploy_lock
 if str(Path(os.environ.get("PROGRAMMARR_SCRIPTS", Path(__file__).parent.parent.parent))) not in sys.path:
     sys.path.insert(0, str(Path(os.environ.get("PROGRAMMARR_SCRIPTS", Path(__file__).parent.parent.parent))))
 import channel_blocks  # noqa: E402
+from create import EXIT_PARTIAL  # noqa: E402
 
 router = APIRouter()
 DATA_DIR = Path(os.environ.get("PROGRAMMARR_DATA", Path(__file__).parent.parent.parent))
@@ -2234,6 +2235,13 @@ def _take_deploy_result(name: str) -> dict | None:
     return result
 
 
+def _partial_done(payload: dict, failed: list[dict]) -> str:
+    """The 'done' event of a deploy that ran to its end and changed something, but where
+    these channels failed (or couldn't be deleted). The client carries on to art and sync."""
+    failed = [{"number": c.get("number"), "name": c.get("name")} for c in failed]
+    return f"data: {json.dumps({**payload, 'partial': True, 'failed': failed})}\n\n"
+
+
 def _undo_unfinished_channel(result: dict, tunarr_url: str) -> list[str]:
     """Remove the channel create.py was busy with when it died. Returns lines to show."""
     ch = result["in_progress"]
@@ -2324,6 +2332,7 @@ async def _deploy_and_reconcile(args: list[str], protected_numbers: list[int]):
     acting on 'done' already sees a consistent channels.json.  A deploy that failed or
     died part way records what it did get done (Tunarr really was wiped); one that
     never touched Tunarr doesn't write channels.json.
+    'done' is marked partial if create.py says so and channels.json was written.
     """
     result_file = "deploy_result.json"
     async for chunk in _locked_stream("create.py", [*args, "--result", result_file], "deploy"):
@@ -2346,6 +2355,8 @@ async def _deploy_and_reconcile(args: list[str], protected_numbers: list[int]):
                         for line in await asyncio.to_thread(
                                 _undo_unfinished_channel, result, cfg.get("tunarr_url", "").rstrip("/")):
                             yield f"data: {json.dumps({'type': 'line', 'text': line})}\n\n"
+                        if payload["returncode"] == EXIT_PARTIAL:
+                            chunk = _partial_done(payload, result["failed"] + result["undeleted"])
                 except Exception as e:
                     yield f"data: {json.dumps({'type': 'line', 'text': f'WARNING: reconcile failed: {e}'})}\n\n"
         yield chunk
@@ -2626,6 +2637,19 @@ class SurgicalPlan:
         return None
 
 
+def _creates_finished(code: int, result: dict | None, asked: int) -> bool:
+    """Did create.py get through all the channels it was given, whether or not they worked?
+    It exits 1 when it died, but also when it finished with every channel failed: then the
+    result has nothing created and accounts for each one."""
+    if code == 0:
+        return True
+    if result is None:
+        return False
+    return code == EXIT_PARTIAL or (
+        code == 1 and not result["created"] and bool(result["failed"])
+        and len(result["done"]) + len(result["failed"]) == asked)
+
+
 class SurgicalDeployRequest(BaseModel):
     # No extra parameters needed: desired = draft, deployed = channels.json.
     # These flags mirror DeployRequest for the cascade.
@@ -2656,6 +2680,9 @@ async def run_surgical_deploy():
          an update that didn't keeps its old entry, a delete that didn't stays. The draft
          is then kept, and deploying it again does just those.
 
+    If something failed, 'done' is marked partial when the deploy still ran to its end, was
+    recorded, and created or updated at least one channel.
+
     Holds scheduler.deploy_lock for the full operation, reading its inputs included: an
     earlier deploy may have changed them while this one waited.
     """
@@ -2679,6 +2706,8 @@ async def run_surgical_deploy():
         errors: list[str] = []
         warning = None
         started = False     # nothing is recorded before this
+        finished = False    # ran to its end and was recorded
+        changed = 0         # channels created or updated
 
         async with scheduler.deploy_lock:
             try:
@@ -2758,6 +2787,7 @@ async def run_surgical_deploy():
                     try:
                         missing = await asyncio.to_thread(_do_update)
                         plan.to_update.pop(_name_key(name))
+                        changed += 1
                         if missing:
                             yield _emit(f"    WARNING: {len(missing)} titles not found in library: {', '.join(missing[:5])}")
                         yield _emit(f"  ✓ Updated #{num} {name}")
@@ -2798,6 +2828,7 @@ async def run_surgical_deploy():
                         yield _emit(f"  ! Error deleting #{num} {name}: {e}")
 
                 # ── 3. Creates — run via create.py on a temp file ─────────────────
+                creates_finished = True
                 if diff["create"]:
                     create_temp = DATA_DIR / SURGICAL_CREATE
                     create_data = {**plan.draft, "channels": diff["create"]}
@@ -2806,7 +2837,7 @@ async def run_surgical_deploy():
                     yield _emit(f"  Creating {len(diff['create'])} new channel(s) via create.py…")
 
                     collected: list[str] = []
-                    create_ok = False
+                    create_code = -1
                     async for chunk in _stream("create.py", ["--json", SURGICAL_CREATE, "--no-delete",
                                                              "--result", SURGICAL_RESULT], "surgical_create"):
                         if chunk.startswith("data: "):
@@ -2818,14 +2849,16 @@ async def run_surgical_deploy():
                                 elif payload.get("type") == "done":
                                     # Not forwarded: the client takes the last 'done' it saw as
                                     # the outcome, and this one is not the end of the deploy.
-                                    create_ok = payload.get("returncode") == 0
+                                    create_code = payload["returncode"]
                             except Exception:
                                 yield chunk
                         else:
                             yield chunk
 
                     result = plan.settle_creates()
-                    if create_ok:
+                    creates_finished = _creates_finished(create_code, result, len(diff["create"]))
+                    changed += result["created"] if result else 0
+                    if create_code == 0:
                         plan.to_create.clear()
                     else:
                         errors.append("not created: " + ", ".join(
@@ -2838,6 +2871,7 @@ async def run_surgical_deploy():
                 # Tunarr keeps a deleted channel's custom show; clear those out.
                 if diff["delete"]:
                     await asyncio.to_thread(channel_engine.sweep_custom_shows, tunarr_url)
+                finished = creates_finished
             except Exception as e:
                 # Whatever broke, the client still needs its 'done'.
                 errors.append(str(e))
@@ -2854,13 +2888,19 @@ async def run_surgical_deploy():
                         if not (errors or plan.to_create or plan.to_update or plan.to_delete):
                             draft_path.unlink(missing_ok=True)
                     except Exception as e:
+                        finished = False
                         errors.append(f"could not save channels.json: {e}")
 
         if warning:
             yield _emit(warning)
         if errors:
             yield _emit(f"Completed with {len(errors)} error(s): {'; '.join(errors)}")
-            yield f"data: {json.dumps({'type': 'done', 'returncode': 1, 'log': 'surgical'})}\n\n"
+            done = {'type': 'done', 'returncode': 1, 'log': 'surgical'}
+            if finished and changed:
+                yield _partial_done(done, [*plan.to_create.values(), *plan.to_update.values(),
+                                           *plan.to_delete.values()])
+            else:
+                yield f"data: {json.dumps(done)}\n\n"
         else:
             yield _emit(f"Done: {len(diff['create'])} created, {len(diff['delete'])} deleted, "
                         f"{len(diff['update'])} updated, {len(diff['unchanged'])} unchanged, "

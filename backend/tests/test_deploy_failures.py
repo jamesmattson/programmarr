@@ -12,6 +12,7 @@ from fastapi import HTTPException
 
 import channel_engine
 import scheduler
+from create import EXIT_PARTIAL
 from plex_world import TUNARR_URL, World, programming_payload
 
 
@@ -78,12 +79,12 @@ def _create(run, tmp_path, world, channels, *argv):
     return code, json.loads((tmp_path / "r.json").read_text())["failed"]
 
 
-def test_failures_exit_1_after_the_rest_were_created(run, tmp_path, capsys):
+def test_failures_exit_partial_after_the_rest_were_created(run, tmp_path, capsys):
     w = World()
     w.broken_channels = {("create", "A"): 500, ("program", "B"): 400}
     code, failed = _create(run, tmp_path, w, [
         _ch(1, "A"), _ch(2, "B"), _ch(3, "C"), _ch(4, "D", "Not A Real Title")])
-    assert code == 1
+    assert code == EXIT_PARTIAL == 3
     assert failed == [{"number": 1, "name": "A"}, {"number": 2, "name": "B"}]
     assert _names(w) == {"C"} and _show_owners(w) == {"C"}
     out = capsys.readouterr().out
@@ -92,6 +93,25 @@ def test_failures_exit_1_after_the_rest_were_created(run, tmp_path, capsys):
 
 def test_no_content_is_not_a_failure(run, tmp_path):
     assert _create(run, tmp_path, World(), [_ch(1, "A", "Not A Real Title"), _ch(2, "B")]) == (0, [])
+
+
+@pytest.mark.parametrize("extra", [[], [_ch(3, "Empty", "Not A Real Title")]])
+def test_nothing_created_exits_1(run, tmp_path, extra):
+    """Deleting channels, or skipping one the library has nothing for, is not creating."""
+    w = World(existing_channels=[{"id": "t-9", "number": 9, "name": "Wiped"}])
+    w.broken_channels = {("program", "A"): 400, ("create", "B"): 500}
+    code, failed = _create(run, tmp_path, w, [_ch(1, "A"), _ch(2, "B"), *extra])
+    assert (code, len(failed)) == (1, 2) and _names(w) == set()
+
+
+def test_stopping_before_the_end_exits_1(run, tmp_path):
+    w = World()
+    w.broken[("GET", "/api/channels")] = 500
+    (tmp_path / "channels.json").write_text(json.dumps({"channels": [_ch(1, "A")]}))
+    import create
+    with pytest.raises(SystemExit) as e:
+        run(create, [], w)
+    assert e.value.code == 1
 
 
 def test_unbuildable_schedule_is_a_failure_and_leaves_no_channel(run, tmp_path, monkeypatch):
@@ -110,7 +130,7 @@ def test_failed_new_channel_is_removed_with_its_custom_show(run, tmp_path, code,
               custom_shows={"gone": other, "user": {"name": "Mine", "programs": []},
                             "kept": {"name": channel_engine.custom_show_name("Kept", "t-9"), "programs": []}})
     w.broken_channels = {("program", "A"): code}
-    assert _create(run, tmp_path, w, [_ch(1, "A"), _ch(2, "B")], "--protect", "9", *argv)[0] == 1
+    assert _create(run, tmp_path, w, [_ch(1, "A"), _ch(2, "B")], "--protect", "9", *argv)[0] == EXIT_PARTIAL
     assert _names(w) == {"B", "Kept"}
     # Only a run that deletes channels sweeps other channels' leftovers.
     assert _show_owners(w) == {"B", "Mine", "Kept"} | ({"Gone"} if argv else set())
@@ -127,6 +147,10 @@ def test_failed_new_channel_that_cannot_be_removed_is_reported(run, tmp_path, ca
 # ── Nuke ───────────────────────────────────────────────────────────────────────
 
 def _nuke(app, draft, protected=()):
+    return _nuke_done(app, draft, protected)["returncode"]
+
+
+def _nuke_done(app, draft, protected=()):
     app.write("channels.draft.json", {"channels": draft})
     sels = [app.pr.DeploySelection(original_number=c["number"], deploy_number=c["number"], include=True)
             for c in draft]
@@ -134,7 +158,7 @@ def _nuke(app, draft, protected=()):
         app.pr.DeployRequest(selections=sels, protected_numbers=list(protected)))))
     dones = [e for e in events if e["type"] == "done"]
     assert dones == events[-1:]
-    return dones[0]["returncode"]
+    return dones[0]
 
 
 def _record(app):
@@ -147,14 +171,17 @@ def test_nuke_records_what_worked_and_keeps_the_draft(app):
     app.write("channels.json", {"channels": [_ch(9, "Kept"), _ch(8, "Wiped")]})
     draft = [_ch(1, "A"), _ch(2, "B"), _ch(3, "Empty", "Not A Real Title")]
     w.broken_channels = {("program", "A"): 400}
-    assert _nuke(app, draft, protected=[9]) == 1
+    done = _nuke_done(app, draft, protected=[9])
+    assert done["returncode"] == EXIT_PARTIAL
+    assert done["partial"] is True and done["failed"] == [{"number": 1, "name": "A"}]
     assert set(_record(app)) == {"B", "Empty", "Kept"}
     assert app.read("planner_state.json")["managed_names"] == ["B", "Empty"]
     assert app.read("channels.draft.json")["channels"] == draft
     assert app.read("deploy_temp.json") is None and app.read("deploy_result.json") is None
 
     w.broken_channels = {}      # trying again
-    assert _nuke(app, draft, protected=[9]) == 0
+    done = _nuke_done(app, draft, protected=[9])
+    assert done["returncode"] == 0 and not {"partial", "failed"} & set(done)
     assert set(_record(app)) == {"A", "B", "Empty", "Kept"} and _names(w) == {"A", "B", "Kept"}
     assert app.read("channels.draft.json") is None and app.read("deploy_result.json") is None
 
@@ -182,6 +209,25 @@ def test_nuke_that_dies_early_records_nothing(app, monkeypatch):
     assert app.read("planner_state.json") is None and app.read("channels.draft.json")
 
 
+def test_nuke_where_every_channel_failed_is_not_partial(app):
+    w = app.use(World(existing_channels=[{"id": "t-8", "number": 8, "name": "Wiped"}]))
+    w.broken_channels = {("program", "A"): 400}
+    done = _nuke_done(app, [_ch(1, "A"), _ch(2, "Empty", "Not A Real Title")])
+    assert done["returncode"] == 1 and "partial" not in done
+    assert _names(w) == set()
+
+
+def test_nuke_that_could_not_be_recorded_is_not_partial(app, monkeypatch):
+    w = app.use(World())
+    w.broken_channels = {("program", "A"): 400}
+
+    def boom(*a):
+        raise OSError("disk full")
+    monkeypatch.setattr(app.pr, "_reconcile_channels_json", boom)
+    done = _nuke_done(app, [_ch(1, "A"), _ch(2, "B")])
+    assert done["returncode"] == EXIT_PARTIAL and "partial" not in done
+
+
 # ── Add/Edit ───────────────────────────────────────────────────────────────────
 
 @pytest.fixture
@@ -197,10 +243,15 @@ def edit(app):
 
 
 def _surgical(app):
+    done, out = _surgical_done(app)
+    return done["returncode"], out
+
+
+def _surgical_done(app):
     events = app.drain(asyncio.run(app.pr.run_surgical_deploy()))
     dones = [e for e in events if e["type"] == "done"]
     assert dones == events[-1:]      # one, and last
-    return dones[0]["returncode"], "\n".join(e["text"] for e in events if e["type"] == "line")
+    return dones[0], "\n".join(e["text"] for e in events if e["type"] == "line")
 
 
 def _numbers(channels):
@@ -213,8 +264,10 @@ FINAL = {"Up1": 1, "Up2": 2, "Hand": 5, "New1": 8, "New2": 9}
 def test_surgical_records_reality_and_a_retry_converges(app, edit):
     draft = app.read("channels.draft.json")
     edit.broken_channels = {("program", "Up1"): 400, ("delete", "Del1"): 500, ("program", "New1"): 504}
-    code, out = _surgical(app)
-    assert code == 1 and "Tunarr did not delete the channel" in out and "not created: #8 New1" in out
+    done, out = _surgical_done(app)
+    assert done["returncode"] == 1 and done["partial"] is True
+    assert _numbers(done["failed"]) == {"Up1": 1, "Del1": 3, "New1": 8}
+    assert "Tunarr did not delete the channel" in out and "not created: #8 New1" in out
     assert "✓ Deleted #3" not in out and "✓ Updated #1" not in out
 
     rec = _record(app)
@@ -227,11 +280,60 @@ def test_surgical_records_reality_and_a_retry_converges(app, edit):
     assert _show_owners(edit) == {"Up2", "New2"}
 
     edit.broken_channels = {}
-    code, out = _surgical(app)
-    assert code == 0 and "1 create, 1 delete, 1 update, 2 unchanged, 1 foreign" in out
+    done, out = _surgical_done(app)
+    assert done == {"type": "done", "returncode": 0, "log": "surgical"}
+    assert "1 create, 1 delete, 1 update, 2 unchanged, 1 foreign" in out
     assert _numbers(_record(app).values()) == FINAL == _numbers(edit.all_channels())
     assert app.read("planner_state.json")["managed_names"] == ["Up1", "Up2", "New1", "New2"]
     assert app.read("channels.draft.json") is None
+
+
+NEW_FAIL = {("program", "New1"): 400, ("create", "New2"): 500}
+UP_FAIL = {("program", "Up1"): 400, ("program", "Up2"): 400}
+
+
+def test_surgical_with_updates_but_every_create_failed_is_partial(app, edit):
+    """create.py exits 1 here, as it does when it dies."""
+    edit.broken_channels = NEW_FAIL
+    done, _ = _surgical_done(app)
+    assert done["returncode"] == 1 and done["partial"] is True
+    assert _numbers(done["failed"]) == {"New1": 8, "New2": 9}
+
+
+def test_surgical_with_creates_but_every_update_failed_is_partial(app, edit):
+    edit.broken_channels = UP_FAIL
+    done, _ = _surgical_done(app)
+    assert done["returncode"] == 1 and done["partial"] is True
+    assert _numbers(done["failed"]) == {"Up1": 1, "Up2": 2}
+
+
+@pytest.mark.parametrize("new,broken", [
+    ([_ch(8, "New1"), _ch(9, "New2")], {**UP_FAIL, **NEW_FAIL}),
+    ([_ch(8, "New1", "Not A Real Title")], UP_FAIL),
+], ids=["all_failed", "create_was_skipped"])
+def test_surgical_that_only_deleted_is_not_partial(app, edit, new, broken):
+    app.write("channels.draft.json", {"channels": [
+        _ch(6, "Up1", "Aliens"), _ch(7, "Up2", "Aliens"), *new]})
+    edit.broken_channels = broken
+    done, out = _surgical_done(app)
+    assert done["returncode"] == 1 and "partial" not in done and "✓ Deleted #3" in out
+
+
+def test_surgical_that_stops_after_an_update_is_not_partial(app, edit, monkeypatch):
+    def boom(url):
+        raise RuntimeError("odd")
+    monkeypatch.setattr(channel_engine, "sweep_custom_shows", boom)
+    done, out = _surgical_done(app)
+    assert "Deploy stopped: odd" in out and "✓ Updated #1" in out
+    assert done["returncode"] == 1 and "partial" not in done
+
+
+def test_surgical_when_create_py_cannot_start_is_not_partial(app, edit, monkeypatch):
+    async def no_start(*a):
+        yield f"data: {json.dumps({'type': 'done', 'returncode': -1, 'error': 'no python'})}\n\n"
+    monkeypatch.setattr(app.pr, "_stream", no_start)
+    done, out = _surgical_done(app)
+    assert "✓ Updated #1" in out and done["returncode"] == 1 and "partial" not in done
 
 
 def test_surgical_does_not_take_a_failed_list_for_a_missing_channel(app, edit):
@@ -254,8 +356,9 @@ def test_surgical_delete_of_a_channel_already_gone_is_fine(app, edit, monkeypatc
 def test_surgical_when_create_py_dies_counts_every_create_as_failed(app, edit, monkeypatch):
     app.write("surgical_result.json", _stale(8, "New1"))
     _crash(monkeypatch)
-    code, out = _surgical(app)
-    assert code == 1 and "not created: #8 New1, #9 New2" in out
+    done, out = _surgical_done(app)
+    assert done["returncode"] == 1 and "partial" not in done
+    assert "not created: #8 New1, #9 New2" in out
     assert set(_record(app)) == {"Up1", "Up2", "Hand"}
     assert app.read("planner_state.json")["managed_names"] == ["Up1", "Up2"]
 
@@ -264,8 +367,10 @@ def test_surgical_error_after_create_py_succeeded_is_not_masked(app, edit, monke
     def boom(*a):
         raise RuntimeError("disk full")
     monkeypatch.setattr(channel_engine, "merge_deployed_numbers", boom)
-    code, out = _surgical(app)
-    assert code == 1 and "could not save channels.json: disk full" in out
+    edit.broken_channels = {("program", "Up2"): 400}
+    done, out = _surgical_done(app)
+    assert done["returncode"] == 1 and "partial" not in done
+    assert "could not save channels.json: disk full" in out
     assert app.read("channels.draft.json") is not None
 
 
@@ -609,12 +714,35 @@ def _die_at(monkeypatch, name, programmed=False):
 @pytest.mark.parametrize("programmed", [False, True])
 def test_surgical_when_create_py_dies_part_way(app, edit, monkeypatch, programmed):
     revive = _die_at(monkeypatch, "New2", programmed)
-    code, out = _surgical(app)
-    assert code == 1 and "not created: #9 New2" in out and "Cleared the unfinished channel #9 New2" in out
+    done, out = _surgical_done(app)
+    assert done["returncode"] == 1 and "partial" not in done
+    assert "not created: #9 New2" in out and "Cleared the unfinished channel #9 New2" in out
     assert _numbers(_record(app).values()) == {"Up1": 1, "Up2": 2, "Hand": 5, "New1": 8}
     assert "New2" not in _names(edit) | _show_owners(edit)
     revive()
     _converges(app, edit)
+
+
+def test_surgical_when_create_py_dies_after_a_failed_create_is_not_partial(app, edit, monkeypatch):
+    """Nothing created and one failed, as when every create failed, but New2 never got its turn."""
+    _die_at(monkeypatch, "New2")
+    edit.broken_channels = {("program", "New1"): 400}
+    done, out = _surgical_done(app)
+    assert "✓ Updated #1" in out and "FAIL #8 New1" in out and "killed" in out
+    assert done["returncode"] == 1 and "partial" not in done
+
+
+def test_surgical_when_create_py_dies_after_the_last_channel_is_not_partial(app, edit, monkeypatch):
+    """Every channel is accounted for, but a clean finish with one created would have exited 3."""
+    import create
+
+    def boom(channels):
+        raise RuntimeError("died in the summary")
+    monkeypatch.setattr(create, "_named", boom)
+    edit.broken_channels = {("program", "New2"): 400}
+    done, out = _surgical_done(app)
+    assert "Created #8 New1" in out and "FAIL #9 New2" in out and "died in the summary" in out
+    assert done["returncode"] == 1 and "partial" not in done
 
 
 def test_unfinished_channel_that_cannot_be_removed_is_reported(app, edit, monkeypatch):
@@ -658,7 +786,7 @@ def test_a_channel_that_is_not_clearly_ours_is_left_alone(run, tmp_path, name, p
     if list_fails:
         w.broken[("GET", "/api/channels")] = 500
     code, failed = _create(run, tmp_path, w, [_ch(1, "A"), _ch(2, "B")], "--no-delete")
-    assert (code, failed) == (1, [{"number": 1, "name": "A"}])
+    assert (code, failed) == (EXIT_PARTIAL, [{"number": 1, "name": "A"}])
     assert not [r for r in w.writes() if "t-1" in r["url"]]
     assert _names(w) == {name, "B"}
 
@@ -686,7 +814,8 @@ def old(app):
 def test_nuke_that_dies_part_way_records_what_it_finished(app, old, monkeypatch):
     draft = [_ch(11, "A"), _ch(12, "B"), _ch(13, "C")]
     revive = _die_at(monkeypatch, "B", programmed=True)
-    assert _nuke(app, draft, protected=[9]) == 1
+    done = _nuke_done(app, draft, protected=[9])
+    assert done["returncode"] == 1 and "partial" not in done      # though A was created
     assert set(_record(app)) == {"A", "Kept"} == _names(old)
     assert _show_owners(old) == {"A"}
     assert app.read("planner_state.json")["managed_names"] == ["A"]
@@ -706,8 +835,10 @@ def test_nuke_that_dies_during_the_wipe_keeps_what_is_left(app, old, monkeypatch
 def test_nuke_reports_and_keeps_a_channel_tunarr_would_not_delete(app, old):
     old.broken_channels = {("delete", "Old1"): 500, ("delete", "Old2"): 500}
     app.write("channels.draft.json", {})
-    code = _nuke(app, [_ch(1, "A"), _ch(12, "B")], protected=[9])
-    assert code == 1
+    done = _nuke_done(app, [_ch(1, "A"), _ch(12, "B")], protected=[9])
+    assert done["partial"] is True
+    assert done["failed"] == [{"number": 1, "name": "A"}, {"number": 1, "name": "Old1"},
+                              {"number": 2, "name": "Old2"}]
     assert _numbers(_record(app).values()) == {"Old1": 1, "Old2": 2, "Kept": 9, "B": 12}
     assert app.read("planner_state.json")["managed_names"] == ["B", "Old1"]     # Old2 never was
 
@@ -715,7 +846,7 @@ def test_nuke_reports_and_keeps_a_channel_tunarr_would_not_delete(app, old):
 def test_create_py_names_what_it_could_not_delete(run, tmp_path, capsys):
     w = World(existing_channels=[{"id": "t-1", "number": 1, "name": "Old1"}])
     w.broken_channels = {("delete", "Old1"): 500}
-    assert _create(run, tmp_path, w, [_ch(2, "A")]) == (1, [])
+    assert _create(run, tmp_path, w, [_ch(2, "A")]) == (EXIT_PARTIAL, [])
     assert "Done: 1 created, 0 skipped\nNot deleted (1): #1 Old1\n" in capsys.readouterr().out
 
 
@@ -749,3 +880,53 @@ def test_probe_writes_no_result(run, tmp_path):
     (tmp_path / "channels.json").write_text(json.dumps({"channels": [_ch(1, "A", "Nope")]}))
     run(create, ["--probe", "--result", "r.json"], World())
     assert not (tmp_path / "r.json").exists()
+
+
+# ── After the deploy: the CLI, and channel art ─────────────────────────────────
+
+@pytest.mark.parametrize("workflow", ["workflow_ai", "workflow_no_ai", "workflow_collections"])
+@pytest.mark.parametrize("code,carries_on", [(0, True), (EXIT_PARTIAL, True), (1, False)])
+def test_cli_offers_art_and_sync_after_a_partial_deploy(tmp_path, monkeypatch, capsys, workflow, code, carries_on):
+    import types
+
+    import programmarr
+    (tmp_path / "PROMPT.md").write_text("x")
+    (tmp_path / "channels.json").write_text(json.dumps({"channels": [_ch(1, "A")]}))
+    ran = []
+
+    def fake_run(cmd):
+        ran.append(cmd[0])
+        deploying = cmd[0] == "create.py" and "--probe" not in cmd
+        return types.SimpleNamespace(returncode=code if deploying else 0)
+    monkeypatch.setattr(programmarr, "SCRIPT_DIR", str(tmp_path))
+    monkeypatch.setattr(programmarr, "run", fake_run)
+    monkeypatch.setattr(programmarr, "fetch_tunarr_channels", lambda: None)
+    monkeypatch.setattr(programmarr, "ask_yn", lambda *a, **k: True)
+    monkeypatch.setattr("builtins.input", lambda *a: "")
+    getattr(programmarr, workflow)()
+    after = ran[len(ran) - ran[::-1].index("create.py"):]
+    assert after == (["fetch_images.py", "sync_plex.py"] if carries_on else [])
+    out = capsys.readouterr().out
+    assert ("Some channels failed" in out) == (code == EXIT_PARTIAL)
+    assert ("Channels deployed." in out) == (code == 0)
+
+
+def test_art_leaves_a_different_channel_on_our_number_alone(run, tmp_path, monkeypatch, capsys):
+    import fetch_images
+    in_tunarr = {1: {"id": "t-1", "number": 1, "name": "Somebody Else's"},
+                 2: {"id": "t-2", "number": 2, "name": " mINE "},
+                 3: {"id": "t-3", "number": 3, "name": "Renamed"}}
+    monkeypatch.setattr(fetch_images, "get_tunarr_channels", lambda url: in_tunarr)
+    monkeypatch.setattr(fetch_images.icon_engine, "upload_image_to_tunarr", lambda *a: "http://x/badge.png")
+    done = []
+    monkeypatch.setattr(fetch_images.icon_engine, "set_tunarr_channel_icon",
+                        lambda url, ch, icon: done.append(ch["id"]) or True)
+    record = tmp_path / "channels.json"
+    record.write_text(json.dumps({"channels": [
+        _ch(1, "A"), _ch(2, "Mine"), _ch(3, "Pinned", icon={"pinned": True})]}))
+    before = record.read_bytes()
+    run(fetch_images, ["--apply"], World())
+    assert done == ["t-2"] and record.read_bytes() == before
+    out = capsys.readouterr().out
+    assert "SKIP #1 A — that number is 'Somebody Else's' in Tunarr, left alone" in out
+    assert "1 badges, 1 pinned (skipped), 0 not in Tunarr, 1 with a different channel at that number" in out
