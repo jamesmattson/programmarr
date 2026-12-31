@@ -281,8 +281,9 @@ These optional keys can be added directly to `config.json` (they're not in the U
 
 Each channel plays from **one** server, and each run (export → build → deploy) is for one
 server. Plex and Jellyfin channels live side by side: building or deploying one server's
-channels — in the web app or the CLI — never changes or deletes the other's, new channels are
-numbered around them, and **Nuke** / "Wipe all" wipes only the server you're building for.
+channels — in the web app or the CLI — never changes or deletes the other's (exceptions
+are listed below), new channels are numbered around them, and **Nuke** / "Wipe all" wipes only
+the server you're building for.
 
 - **Both servers set up:** the web app builds **Plex** channels. Build Jellyfin channels from
   the CLI inside the container, so it shares the web app's `channels.json`:
@@ -296,6 +297,10 @@ numbered around them, and **Nuke** / "Wipe all" wipes only the server you're bui
   [`docs/cli.md`](docs/cli.md)).
 - **Don't run a CLI deploy and a web deploy at the same time.** Neither can see the other
   running.
+- **If you build channels in the CLI but don't deploy them, or the deploy stops part way, run it
+  again and let it finish before you use the web app.** Until then, Add/Edit or Save and Apply can
+  mistake another server's channel with the same name and number for the one that was never made,
+  and change or delete it.
 - **Only Jellyfin set up:** the web app stops at its first-run setup, because that asks for
   Plex. Use the CLI the same way, with a hand-edited `config.json` (`tunarr_url`, `jellyfin_url`,
   `jellyfin_api_key`); runs are for Jellyfin automatically. Skip the CLI's Plex DVR sync step.

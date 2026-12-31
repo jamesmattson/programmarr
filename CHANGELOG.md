@@ -21,7 +21,8 @@ All notable changes to Programmarr are documented here. This project follows
   is. Existing files are never rewritten. Each channel plays only from its own server's
   library, so a title on both servers can't borrow the other server's copy, and each run
   (export → build → deploy) is for one server. An Add/Edit deploy never changes or deletes the
-  other server's channels, and the Planner remembers picks per server.
+  other server's channels (one exception, after a CLI run that wasn't fully deployed, is in the
+  README's Jellyfin section), and the Planner remembers picks per server.
 - **The CLI can share the web app's channels** (#36). `programmarr.py` is now in the Docker
   image (`docker exec -it programmarr python /app/programmarr.py`), and it uses the folder
   `PROGRAMMARR_DATA` names for all its files. Without that setting it uses its own folder, as

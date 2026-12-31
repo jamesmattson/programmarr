@@ -2000,7 +2000,7 @@ function CollectionsStep({ server, start, onDone }: { server: string; start: num
     try {
       const payload: CollectionSelection[] = selections.map(s => ({ name: s.name, channel_number: s.channel_number, include: s.include }));
       const r = await api.applyCollections(payload, server);
-      const replaced = r.replaced ? `. They replace the ${r.replaced} lineup that was waiting to be deployed.` : '';
+      const replaced = r.replaced ? `. This replaces the ${r.replaced} lineup that was waiting to be deployed.` : '';
       notifications.show({ message: `${r.added} collection${r.added !== 1 ? 's' : ''} added${replaced}`, color: 'green', icon: <IconCheck size={14} /> });
       onDone();
     } catch (e: any) { setError(e.message); } finally { setApplying(false); }
