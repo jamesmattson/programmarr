@@ -391,6 +391,10 @@ with interleaved/4 by default; editable per channel in the Channels editor.
   otherwise Plex. Compose and validate follow the last export's server (`export_summary.json`);
   a request that contradicts it, or an export whose server is no longer set up, is a 400.
 - A Jellyfin draft carries a top-level `"server": "jellyfin"`; it **never reaches channels.json**.
+- **The web app sends the server it shows.** `Run.tsx` reads `run_server` from `/config/status` in
+  the Setup step and sends it as `server` with every step; a draft or export for another server is
+  refused (`_refuse_other_server`, `_build_server`), and again under `deploy_lock`. Never fall back
+  to a guessed server there: unknown = the run can't start.
 - **Planner memory is per server:** `planner_state.json` (Plex), `planner_state.jellyfin.json`
   (Jellyfin), `managed_names` included.
 - **Deploys are for the draft's server** — web and CLI alike (the CLI's generators and

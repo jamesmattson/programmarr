@@ -14,7 +14,8 @@ All notable changes to Programmarr are documented here. This project follows
   back, and changing the Jellyfin URL drops the saved key. With both servers set up the web
   app builds Plex channels; use `--server jellyfin` on the CLI (`programmarr.py`,
   `export.py`, `generate_no_ai.py`) for Jellyfin ones. Jellyfin channels can't use Plex
-  collections yet.
+  collections yet. With only Jellyfin set up, the web app still opens its first-run setup, so use
+  the CLI for now.
 - **Channels belong to one server** (#36). A Jellyfin channel is saved with
   `"server": "jellyfin"`; a channel without it is a Plex channel, as every existing channel
   is. Existing files are never rewritten. Each channel plays only from its own server's
@@ -74,6 +75,13 @@ All notable changes to Programmarr are documented here. This project follows
   `channels.json` for the server you're building for but plays only from others, it's kept too.
   If Tunarr can't be read to check, the deploy stops before wiping anything. When every source
   in Tunarr is of the type you're building for, nothing changes.
+- **The web app only builds and deploys for the server it shows** (#36). If the last export or the
+  waiting lineup is for another server, for example after a CLI Jellyfin export, the step stops
+  with a message and changes nothing. Running Export and building again clears it. Collections-only
+  runs start a new lineup instead, and say so. If the Setup step can't find out which server a run
+  is for, it asks you to try again before you can go on.
+- **A deploy that loses its connection says so.** The Deploy step no longer calls it failed: the
+  deploy may still be running, so check Channels before trying again.
 - **The CLI checks again after you confirm a deploy** (#36). If the channels to keep or
   `channels.json` changed since the dry run, for example by a web deploy, it stops without
   deploying.

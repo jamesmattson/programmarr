@@ -5,10 +5,35 @@ async function req<T>(path: string, opts?: RequestInit): Promise<T> {
     headers: { 'Content-Type': 'application/json', ...opts?.headers },
     ...opts,
   });
-  if (!res.ok) throw new Error((await res.text()) || `HTTP ${res.status}`);
+  if (!res.ok) throw new Error(await errorText(res));
   return res.json();
 }
 
+// Why a request was refused: the backend's {"detail": "…"} text or a short plain one. Never
+// anything else, such as a proxy's HTML error page.
+async function errorText(res: Response): Promise<string> {
+  const text = await res.text().catch(() => '');
+  try {
+    const { detail } = JSON.parse(text);
+    if (typeof detail === 'string') return detail;
+  } catch { /* not JSON */ }
+  const type = res.headers.get('content-type') ?? 'text/plain';    // main.py's own refusals send none
+  const plain = type.startsWith('text/plain') && text.length < 200;
+  return (plain && text) || `HTTP ${res.status}`;
+}
+
+async function sendChannels(content: string | File, append: boolean, server: string): Promise<ValidateResult> {
+  const form = new FormData();
+  form.append(typeof content === 'string' ? 'content' : 'file', content);
+  if (append) form.append('append', 'true');
+  form.append('server', server);
+  const res = await fetch(`${BASE}/pipeline/validate`, { method: 'POST', body: form });
+  if (!res.ok) throw new Error(await errorText(res));
+  return res.json();
+}
+
+// `server` below: the one the Run page shows (run_server from /config/status). Sent with
+// every step, so a lineup or export for another server is refused, never built or deployed.
 export const api = {
   getConfig: () => req<Record<string, any>>('/config'),
   saveConfig: (data: Record<string, any>) =>
@@ -36,7 +61,7 @@ export const api = {
 
   getChannels: () => req<ChannelsFile>('/channels'),
   // The in-progress Planner draft (compose + AI extras), distinct from the deployed /channels.
-  getDraft: () => req<ChannelsFile>('/pipeline/draft'),
+  getDraft: (server: string) => req<ChannelsFile>(`/pipeline/draft?server=${server}`),
   updateChannels: (data: object) =>
     req('/channels', { method: 'PUT', body: JSON.stringify(data) }),
   getChannel: (n: number) => req<Channel>(`/channels/${n}`),
@@ -95,26 +120,15 @@ export const api = {
   composeChannels: (
     specs: CandidateSpec[],
     start: number,
+    server: string,
     opts?: { live?: boolean; commercials?: Commercials },
   ) =>
     req<ComposeResult>('/pipeline/compose', {
       method: 'POST',
-      body: JSON.stringify({ specs, start, live: opts?.live, commercials: opts?.commercials }),
+      body: JSON.stringify({ specs, start, server, live: opts?.live, commercials: opts?.commercials }),
     }),
-  validateText: async (content: string, append = false) => {
-    const form = new FormData();
-    form.append('content', content);
-    if (append) form.append('append', 'true');
-    const res = await fetch(`${BASE}/pipeline/validate`, { method: 'POST', body: form });
-    return res.json() as Promise<ValidateResult>;
-  },
-  validateFile: async (file: File, append = false) => {
-    const form = new FormData();
-    form.append('file', file);
-    if (append) form.append('append', 'true');
-    const res = await fetch(`${BASE}/pipeline/validate`, { method: 'POST', body: form });
-    return res.json() as Promise<ValidateResult>;
-  },
+  validateText: (content: string, append: boolean, server: string) => sendChannels(content, append, server),
+  validateFile: (file: File, append: boolean, server: string) => sendChannels(file, append, server),
   getDiscoverPrompt: (discover = true, curate_pools: string[] = []) =>
     req<{ content: string; start: number; existing_count: number }>('/pipeline/discover-prompt', {
       method: 'POST',
@@ -124,10 +138,10 @@ export const api = {
   getLogs: () => req<LogEntry[]>('/logs'),
   getLog: (name: string) => req<{ name: string; content: string }>(`/logs/${name}`),
 
-  getLibraries: () => req<PlexLibrary[]>('/pipeline/libraries'),
+  getLibraries: (server: string) => req<PlexLibrary[]>(`/pipeline/libraries?server=${server}`),
   getCollections: () => req<PlexCollection[]>('/pipeline/collections'),
-  applyCollections: (selections: CollectionSelection[]) =>
-    req<{ ok: boolean; added: number }>('/pipeline/collections/apply', {
+  applyCollections: (selections: CollectionSelection[], server: string) =>
+    req<{ ok: boolean; added: number; replaced?: string }>(`/pipeline/collections/apply?server=${server}`, {
       method: 'POST',
       body: JSON.stringify(selections),
     }),
@@ -136,25 +150,21 @@ export const api = {
       `/channels/${n}/apply`, { method: 'POST' }),
 
   // ── Planner state ──
-  getPlannerState: () => req<PlannerStateFile>('/pipeline/planner-state'),
-  savePlannerState: (state: PlannerStateFile) =>
-    req<{ ok: boolean }>('/pipeline/planner-state', {
+  getPlannerState: (server: string) => req<PlannerStateFile>(`/pipeline/planner-state?server=${server}`),
+  savePlannerState: (state: PlannerStateFile, server: string) =>
+    req<{ ok: boolean }>(`/pipeline/planner-state?server=${server}`, {
       method: 'PUT',
       body: JSON.stringify(state),
     }),
-  deletePlannerState: () =>
-    req<{ ok: boolean }>('/pipeline/planner-state', { method: 'DELETE' }),
+  deletePlannerState: (server: string) =>
+    req<{ ok: boolean }>(`/pipeline/planner-state?server=${server}`, { method: 'DELETE' }),
 
   // ── Deploy preview (diff without Tunarr writes) ──
-  deployPreview: (mode: 'edit' | 'nuke') =>
+  deployPreview: (mode: 'edit' | 'nuke', server: string) =>
     req<DeployPreviewResult>('/pipeline/deploy-preview', {
       method: 'POST',
-      body: JSON.stringify({ mode }),
+      body: JSON.stringify({ mode, server }),
     }),
-
-  // ── Surgical deploy (Add/Edit mode) ──
-  surgicalDeploy: () =>
-    fetch(`${BASE}/pipeline/surgical-deploy`, { method: 'POST' }),
 
   // ── Live channels (recipes) ──
   previewRecipe: (value: string, order?: string | null, exclude: string[] = [], match: 'title_contains' | 'franchise' = 'title_contains', server?: string) =>
@@ -413,6 +423,9 @@ export type StreamEvent =
 
 export interface FailedChannel { number: number; name: string }
 
+// The connection dropped before the stream's final 'done': what it was doing may go on.
+export class ConnectionLost extends Error {}
+
 export async function streamPipeline(
   endpoint: string,
   params: Record<string, string> = {},
@@ -426,20 +439,18 @@ export async function streamPipeline(
     fetchOpts.body = JSON.stringify(body);
     fetchOpts.headers = { 'Content-Type': 'application/json' };
   }
-  const res = await fetch(url, fetchOpts);
-  if (!res.ok) {
-    const detail = await res.json().then(b => b.detail).catch(() => null);
-    throw new Error(typeof detail === 'string' ? detail : `HTTP ${res.status}`);
-  }
+  const lost = () => { throw new ConnectionLost('Lost the connection to Programmarr'); };
+  const res = await fetch(url, fetchOpts).catch(lost);
+  if (!res.ok) throw new Error(await errorText(res));
   if (!res.body) throw new Error('No body');
 
   const reader = res.body.getReader();
   const dec = new TextDecoder();
   let buf = '';
-  let code = -1;
+  let code: number | null = null;
 
   while (true) {
-    const { done, value } = await reader.read();
+    const { done, value } = await reader.read().catch(lost);
     if (done) break;
     buf += dec.decode(value, { stream: true });
     const parts = buf.split('\n\n');
@@ -454,5 +465,5 @@ export async function streamPipeline(
       } catch { /* ignore parse errors */ }
     }
   }
-  return code;
+  return code ?? lost();
 }

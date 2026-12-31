@@ -238,14 +238,30 @@ class ExportOptions(BaseModel):
 
 def _requested_server(requested: Optional[str]) -> Optional[str]:
     """A request's optional `server`, checked against config: None when not sent, else
-    the server it names — 400 when it's unknown or not set up (channel_engine.run_server)."""
+    the server it names — 400 when it's unknown or not set up (channel_engine.run_server).
+    The default run server always passes: it is what the web app shows and sends, and a
+    half-finished setup must fail (or work) as it does when nothing is sent."""
     # Not a str: not sent (a direct call to a route sees FastAPI's Form/Query default).
     if not isinstance(requested, str) or not requested.strip():
         return None
+    cfg = _load_config()
+    if requested.strip().lower() == channel_engine.run_server(cfg):
+        return requested.strip().lower()
     try:
-        return channel_engine.run_server(_load_config(), requested)
+        return channel_engine.run_server(cfg, requested)
     except channel_engine.ChannelEngineError as e:
         raise HTTPException(400, str(e))
+
+
+def _refuse_other_server(draft: dict, requested: Optional[str]) -> None:
+    """400 when a request names a `server` and the draft is for another one: the user was
+    shown that server, so nothing may be built on or deployed from this lineup."""
+    asked, run = _requested_server(requested), _draft_server(draft)
+    if asked and asked != run:
+        names = channel_engine.SERVER_NAMES
+        raise HTTPException(400, f"The lineup waiting to be deployed is for {names[run]}, but this "
+                                 f"run is for {names[asked]}, so nothing was changed. Go back "
+                                 f"to Setup and build a new lineup for {names[asked]}.")
 
 
 def _build_server(requested: Optional[str]) -> str:
@@ -288,7 +304,7 @@ def _tag_draft(data: dict, server: str) -> None:
 
 def _draft_server(draft: dict) -> str:
     """The server a draft is for: its top-level tag, else Plex (an untagged draft is Plex)."""
-    return "jellyfin" if draft.get("server") == "jellyfin" else "plex"
+    return draft["server"] if draft.get("server") in channel_engine.SERVER_TYPES else "plex"
 
 
 # ── One run, one server: the other server's channels are never this run's ──────────
@@ -535,7 +551,7 @@ async def run_export(opts: ExportOptions = ExportOptions()):
     if opts.tunarr_tv_libs is not None:
         args += ["--tunarr-tv-libs", ",".join(opts.tunarr_tv_libs)]
     server = _requested_server(opts.server)
-    if server:
+    if server and server != channel_engine.run_server(_load_config()):   # else it's export.py's default
         args += ["--server", server]
     return _sse(_stream("export.py", args, "export"))
 
@@ -2002,10 +2018,7 @@ async def validate(
                 existing = json.load(f)
             # New channels follow the draft's server; a request for the other one is refused.
             run = _draft_server(existing)
-            asked = _requested_server(server)
-            if asked and asked != run:
-                raise HTTPException(400, f"The draft is for {channel_engine.SERVER_NAMES[run]}; "
-                                         f"it can't take {channel_engine.SERVER_NAMES[asked]} channels.")
+            _refuse_other_server(existing, server)
         else:
             run = _build_server(server)
             _tag_draft(existing, run)
@@ -2447,7 +2460,8 @@ def _number_list(text: Optional[str]) -> set[int]:
 
 
 @router.post("/pipeline/probe")
-async def run_probe(from_channel: Optional[str] = Query(None), protected: str = Query("")):
+async def run_probe(from_channel: Optional[str] = Query(None), protected: str = Query(""),
+                    server: Optional[str] = Query(None)):
     # Review the in-progress Planner lineup (compose + AI extras + collections all write
     # channels.draft.json), NOT the already-deployed channels.json. The draft is what
     # deploy-selective pushes, so the probe must read the same file. Fall back to
@@ -2468,6 +2482,7 @@ async def run_probe(from_channel: Optional[str] = Query(None), protected: str = 
         except (OSError, ValueError):
             draft = None
         if isinstance(draft, dict):
+            _refuse_other_server(draft, server)
             _refuse_mixed_draft(draft)
             other_numbers = _channel_numbers(
                 _kept_elsewhere(_draft_server(draft), record=deployed))
@@ -2504,6 +2519,7 @@ class DeployRequest(BaseModel):
     selections: list[DeploySelection]
     protected_numbers: list[int] = []
     no_delete: bool = False
+    server: Optional[str] = None    # the server the user was shown; None = the draft's
 
 
 def _read_deploy_result(name: str) -> dict | None:
@@ -2671,6 +2687,7 @@ async def _stream_nuke(req: DeployRequest, draft: dict) -> AsyncGenerator[str, N
             if not _draft_is(draft):
                 raise channel_engine.ChannelEngineError(
                     "the lineup was changed while this deploy was waiting — review it and deploy again")
+            _refuse_other_server(draft, req.server)     # again: Settings may have changed
             cfg = _load_config()
             channel_engine.set_tunarr_auth_from_config(cfg)
             tunarr_url = cfg.get("tunarr_url", "").rstrip("/")
@@ -2680,7 +2697,8 @@ async def _stream_nuke(req: DeployRequest, draft: dict) -> AsyncGenerator[str, N
             unrecorded = [] if req.no_delete else await asyncio.to_thread(
                 _unrecorded_elsewhere, _draft_server(draft), req.protected_numbers)
             if unrecorded:
-                yield _emit(channel_engine.unrecorded_note(unrecorded))
+                for line in channel_engine.unrecorded_note(unrecorded).splitlines():
+                    yield _emit(line)
             args = _prepare_nuke(req, draft, unrecorded)
         except Exception as e:
             why = e.detail if isinstance(e, HTTPException) else e
@@ -2754,14 +2772,17 @@ async def run_deploy_selective(req: DeployRequest):
 
     with open(draft_path, encoding="utf-8") as f:
         draft = json.load(f)
+    _refuse_other_server(draft, req.server)
     _refuse_mixed_draft(draft)
     _kept_elsewhere(_draft_server(draft))   # 409 if channels.json or the sidecar is unreadable
     return _sse(_detached(_stream_nuke(req, draft)))
 
 
 @router.get("/pipeline/draft")
-def get_draft():
+def get_draft(server: Optional[str] = Query(None)):
     """The in-progress Planner lineup (channels.draft.json): compose + AI extras so far.
+    With *server*, a leftover draft for another server counts as none (apply_collections
+    starts over too).
 
     Distinct from GET /channels, which is the DEPLOYED record. The Collections step needs
     this so it places collections ABOVE the freshly-built lineup (including AI extras), not
@@ -2772,9 +2793,12 @@ def get_draft():
         return {"channels": [], "orphaned": [], "suggested_channels": []}
     try:
         with open(p, encoding="utf-8") as f:
-            return json.load(f)
+            draft = json.load(f)
+        if (_requested_server(server) or _draft_server(draft)) == _draft_server(draft):
+            return draft
     except Exception:
-        return {"channels": [], "orphaned": [], "suggested_channels": []}
+        pass
+    return {"channels": [], "orphaned": [], "suggested_channels": []}
 
 
 def _planner_state_server(server: Optional[str]) -> str:
@@ -2825,8 +2849,9 @@ def delete_planner_state(server: Optional[str] = Query(None)):
     return {"ok": True}
 
 
-def _load_deploy_inputs() -> tuple[list, list, set, list, str]:
+def _load_deploy_inputs(requested: Optional[str] = None) -> tuple[list, list, set, list, str]:
     """Load the inputs shared by deploy-preview and surgical-deploy, split by server.
+    400 if the request names a server (`requested`) that the draft isn't for.
 
     Returns (desired, deployed, prior_managed, others, server) where:
       server       — the run's server: the draft's (_draft_server)
@@ -2845,6 +2870,7 @@ def _load_deploy_inputs() -> tuple[list, list, set, list, str]:
 
     with open(draft_path, encoding="utf-8") as f:
         draft_data = json.load(f)
+    _refuse_other_server(draft_data, requested)
     _refuse_mixed_draft(draft_data)
     desired: list[dict] = draft_data.get("channels", [])
     server = _draft_server(draft_data)
@@ -2863,6 +2889,7 @@ def _load_deploy_inputs() -> tuple[list, list, set, list, str]:
 
 class DeployPreviewRequest(BaseModel):
     mode: str = "edit"  # "edit" | "nuke"
+    server: Optional[str] = None    # the server the user was shown; None = the draft's
 
 
 @router.post("/pipeline/deploy-preview")
@@ -2884,7 +2911,7 @@ def deploy_preview(req: DeployPreviewRequest = DeployPreviewRequest()):
     the "delete" bucket (they will be wiped and recreated from scratch).  Foreign
     (hand-authored) channels are listed in "foreign" as always.
     """
-    desired, deployed, prior_managed, others, server = _load_deploy_inputs()
+    desired, deployed, prior_managed, others, server = _load_deploy_inputs(req.server)
 
     def _entry(ch: dict) -> dict:
         return {"number": ch.get("number"), "name": ch.get("name", "")}
@@ -3006,11 +3033,11 @@ def _record_interrupted_elsewhere(server: str, tunarr_url: str) -> list[str]:
 class SurgicalPlan:
     """An Add/Edit deploy: the draft against what's deployed, and what of it is still to do."""
 
-    def __init__(self):
+    def __init__(self, requested: Optional[str] = None):
         # Split by server: only the run's server's deployed channels and managed_names are
         # compared. A same-named channel of the other server is a separate channel, and
         # `others` are written back exactly as they were, however the deploy ends.
-        self.desired, self.deployed, prior_managed, self.others, self.server = _load_deploy_inputs()
+        self.desired, self.deployed, prior_managed, self.others, self.server = _load_deploy_inputs(requested)
         with open(DATA_DIR / "channels.draft.json", encoding="utf-8") as f:
             self.draft = json.load(f)
         self.diff = channel_engine.classify_channels(self.desired, self.deployed, prior_managed)
@@ -3109,8 +3136,8 @@ class SurgicalDeployRequest(BaseModel):
 
 
 @router.post("/pipeline/surgical-deploy")
-async def run_surgical_deploy():
-    """Surgical diff deploy for Add/Edit mode.
+async def run_surgical_deploy(server: Optional[str] = Query(None)):
+    """Surgical diff deploy for Add/Edit mode. *server*: refuse a draft for another one.
 
     Desired state  = channels.draft.json  (the planner's fresh output).
     Current state  = channels.json        (managed channels only — no orphans).
@@ -3138,7 +3165,8 @@ async def run_surgical_deploy():
     Holds scheduler.deploy_lock for the full operation, reading its inputs included: an
     earlier deploy may have changed them while this one waited.
     """
-    clash = SurgicalPlan().number_clash()   # 404 without a draft
+    asked = server      # the stream below has a `server` of its own
+    clash = SurgicalPlan(asked).number_clash()   # 404 without a draft
     if clash:
         raise HTTPException(400, clash)
     draft_path = DATA_DIR / "channels.draft.json"
@@ -3168,12 +3196,12 @@ async def run_surgical_deploy():
                 if not draft_path.exists():
                     raise channel_engine.ChannelEngineError(
                         "nothing left to deploy — another deploy already finished this lineup")
-                plan = SurgicalPlan()
+                plan = SurgicalPlan(asked)      # refuses again if the draft was replaced
                 if _interrupted_elsewhere(plan.server):
                     for line in await asyncio.to_thread(
                             _record_interrupted_elsewhere, plan.server, tunarr_url):
                         yield _emit(line)
-                    plan = SurgicalPlan()
+                    plan = SurgicalPlan(asked)
                 clash = plan.number_clash()     # again: the record may have changed since
                 if clash:
                     raise channel_engine.ChannelEngineError(clash)
@@ -3189,7 +3217,7 @@ async def run_surgical_deploy():
                         for line in await asyncio.to_thread(_undo_unfinished_channel, result, tunarr_url):
                             yield _emit(line)
                     plan.record()
-                    plan = SurgicalPlan()
+                    plan = SurgicalPlan(asked)
                 _take_deploy_result(SURGICAL_RESULT)   # some other deploy's
 
                 diff = plan.diff
@@ -3463,13 +3491,24 @@ def collection_poster(collection_id: int):
 
 
 @router.post("/pipeline/collections/apply")
-def apply_collections(selections: list[CollectionSelection]):
+def apply_collections(selections: list[CollectionSelection], server: Optional[str] = Query(None)):
+    """Append the chosen Plex collections to the draft. *server*: 400 unless it's Plex, and a
+    leftover draft for another server is replaced, as compose does — the collections-only
+    route builds nothing first, and the two can't be mixed."""
+    asked = _requested_server(server)
+    if asked and asked != "plex":
+        raise HTTPException(400, f"Collections come from Plex, but this run is for "
+                                 f"{channel_engine.SERVER_NAMES[asked]}. Skip them.")
     channels_path = DATA_DIR / "channels.draft.json"
+    data = {"channels": [], "orphaned": [], "suggested_channels": []}
+    replaced = {}       # names the server whose lineup is replaced, for the user
     if channels_path.exists():
         with open(channels_path, encoding="utf-8") as f:
-            data = json.load(f)
-    else:
-        data = {"channels": [], "orphaned": [], "suggested_channels": []}
+            draft = json.load(f)
+        if not asked or _draft_server(draft) == asked:
+            data = draft
+        else:
+            replaced = {"replaced": channel_engine.SERVER_NAMES[_draft_server(draft)]}
 
     included = [s for s in selections if s.include]
     if not included:
@@ -3489,4 +3528,4 @@ def apply_collections(selections: list[CollectionSelection]):
     data["channels"] = kept + new_channels
     with open(channels_path, "w", encoding="utf-8") as f:
         json.dump(data, f, indent=2, ensure_ascii=False)
-    return {"ok": True, "added": len(new_channels)}
+    return {"ok": True, "added": len(new_channels), **replaced}

@@ -928,9 +928,9 @@ def _read_for_wipe(tunarr_url, path, what, shape, timeout=60):
     return reply
 
 
-def _plays_own(programming, own_sources):
-    """Pure: does a channel play anything from the media source ids `own_sources`?"""
-    return any((p.get("program") or {}).get("mediaSourceId") in own_sources
+def _plays_own(programming, sources):
+    """Pure: does a channel play anything from the media source ids `sources`?"""
+    return any((p.get("program") or {}).get("mediaSourceId") in sources
                for p in programming["programs"].values())
 
 
@@ -964,7 +964,7 @@ def _starts_with_own(tunarr_url, channel_id, own_sources):
 def unrecorded_to_keep(tunarr_url, server, recorded, from_ch=None, protected=(), timeout=60):
     """The Tunarr channels a wipe for `server` must keep although no record says they are
     another server's: those playing from any server but `server` (_plays_from_elsewhere), as
-    [{number, name}].
+    [{number, name, known}]. `known`: Tunarr names another server that it plays from.
 
     An entry of `recorded` with a channel's number and name makes it this run's to wipe, but
     only if it plays something from `server`, or nothing: the entry may be for a channel that
@@ -981,6 +981,7 @@ def unrecorded_to_keep(tunarr_url, server, recorded, from_ch=None, protected=(),
     own = {s.get("id") for s in sources if s.get("type") == server}
     if len(own) == len(sources):
         return []
+    others = {s.get("id") for s in sources} - own
     keep = []
     for ch in _read_for_wipe(tunarr_url, "/api/channels", "the channel list", list):
         number, name = ch.get("number", 0), ch.get("name")
@@ -998,14 +999,22 @@ def unrecorded_to_keep(tunarr_url, server, recorded, from_ch=None, protected=(),
             raise ChannelEngineError(f"Could not make out what {what} plays in Tunarr")
         if _plays_from_elsewhere(programming, own) and not (
                 is_recorded and _plays_own(programming, own)):
-            keep.append({"number": number, "name": name})
+            keep.append({"number": number, "name": name,
+                         "known": _plays_own(programming, others)})
     return keep
 
 
 def unrecorded_note(keep):
-    """The line that tells the user which channels unrecorded_to_keep kept."""
-    return (f"Keeping {len(keep)} channel(s) that play from another media server, though "
-            f"channels.json doesn't say so: " + ", ".join(f"#{c['number']} {c['name']}" for c in keep))
+    """What tells the user which channels unrecorded_to_keep kept, and why."""
+    lines = []
+    for known, why in ((True, "that play from another media server, though channels.json "
+                              "doesn't say so"),
+                       (False, "because Tunarr doesn't say which media server everything on them "
+                               "plays from")):
+        chs = [f"#{c['number']} {c['name']}" for c in keep if c["known"] is known]
+        if chs:
+            lines.append(f"Keeping {len(chs)} channel(s) {why}: {', '.join(chs)}")
+    return "\n".join(lines)
 
 
 def unrecorded_numbers(tunarr_url, server, recorded, start, protected=()):
