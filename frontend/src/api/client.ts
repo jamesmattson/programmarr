@@ -407,7 +407,10 @@ export interface DeployPreviewResult {
 export type StreamEvent =
   | { type: 'start'; cmd: string; log: string }
   | { type: 'line'; text: string }
-  | { type: 'done'; returncode: number; log: string };
+  // partial: a deploy that finished, but where the channels in `failed` didn't work.
+  | { type: 'done'; returncode: number; log: string; partial?: boolean; failed?: FailedChannel[] };
+
+export interface FailedChannel { number: number; name: string }
 
 export async function streamPipeline(
   endpoint: string,
@@ -423,7 +426,10 @@ export async function streamPipeline(
     fetchOpts.headers = { 'Content-Type': 'application/json' };
   }
   const res = await fetch(url, fetchOpts);
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  if (!res.ok) {
+    const detail = await res.json().then(b => b.detail).catch(() => null);
+    throw new Error(typeof detail === 'string' ? detail : `HTTP ${res.status}`);
+  }
   if (!res.body) throw new Error('No body');
 
   const reader = res.body.getReader();

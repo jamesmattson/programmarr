@@ -59,7 +59,7 @@ data/             Bind-mounted volume — config.json, channels.json, plex_libra
 - SSE (Server-Sent Events) streams subprocess stdout line-by-line to the browser inline terminal. `_stream` **must always end in a `done` event** — the UI spins until it sees one, so a failed subprocess launch, a dead pipe, or an unwritable log each yield `done` (with `returncode: -1` for the first two) rather than killing the generator mid-response.
 - Auth middleware reads `config.json` on every request — no restart needed to enable/disable auth. It **fails closed** (503) if the file exists but can't be parsed, so config writes go through `config_router.write_config` (atomic replace).
 - **No CORS, CSRF-guarded.** The SPA is same-origin (Vite proxies `/api` in dev), so there is deliberately no CORS middleware. `main.is_cross_site` refuses any non-GET request a browser labels as coming from another site (`Sec-Fetch-Site`, falling back to `Origin` vs `Host`). Don't add CORS back, and keep every state-changing route a non-GET.
-- **Masked secrets (`••••••••`) are only swapped back in for their own URL.** `test-connection` and `save_config` resolve a masked Plex token / Tunarr password via `config_router.saved_plex_token_for` / `saved_tunarr_password_for`; a different URL must bring its own secret. Never substitute a stored secret into a request aimed at a caller-supplied URL, never put a secret in a URL whose error text reaches the client, and never send `tunarr_headers()` to a third party (`icon_engine.http_get` attaches them only with `tunarr=True`).
+- **Masked secrets (`••••••••`) are only swapped back in for their own URL.** `test-connection` and `save_config` resolve a masked Plex token / Tunarr password via `config_router.saved_plex_token_for` / `saved_tunarr_password_for`; a different URL must bring its own secret. Never substitute a stored secret into a request aimed at a caller-supplied URL, never put a secret in a URL (the Plex token goes in a header via `channel_engine.plex_headers()`; urllib errors repeat the URL into responses and logs), never test a typed Tunarr login through the shared `set_tunarr_auth` state (use `tunarr_headers(login=…)`), and never send `tunarr_headers()` to a third party (`icon_engine.http_get` attaches them only with `tunarr=True`).
 - Onboarding shows automatically when `config_status.configured` is false (no Tunarr/Plex/token set). It offers **Test connections** (`POST /api/test-connection`), which validates the typed-but-unsaved values — saving alone never contacts Tunarr or Plex, so without this a typo'd URL produced a green "Setup complete". A failed test warns but still lets the user continue ("Continue anyway") — never trap someone behind a probe.
 - **Dashboard** shows an EPG guide grid (fetched via `GET /api/guide` → Tunarr XMLTV). Clicking a channel navigates to its editor.
 - **Channels page** lists channels from the live Tunarr API (`GET /api/tunarr/channels`); clicking a row fetches the full `channels.json` entry and opens the editor. Channels in Tunarr with no `channels.json` entry show as **"Not managed by Programmarr"** (read-only orphans).
@@ -181,12 +181,13 @@ and the code — don't restate them here.
 - **`channel_blocks.py`** — shared, **pure, importable** channel-numbering logic (no `config.json`/argv). `assign_numbers(order, counts, start)` packs categories tight sequentially; `resolve_order(configured)` validates/fills the configured order against `CANONICAL_ORDER`. Single source of truth for compose, the LLM prompt, and `generate_no_ai`. **Must stay in the Dockerfile `COPY` line.**
 - **`generate_from_collections.py`** — one channel per Plex collection via `{"collection":"Name"}`. Manages the collection block (default ch 80+): keeps everything below `--base`, regenerates from `--base` up. Re-run any time Kometa changes collections.
 - **`channel_engine.py`** — shared, **pure, importable** resolution engine (no `config.json`/argv/`sys.exit`), so it's safe to import into the long-lived FastAPI process. Holds the resolution helpers, franchise `match_titles` (word-boundary), and the in-place live-channel updaters (`read_channel_programming`, `update_channel_in_place`). Imported by `create.py` at runtime and in-process by `recipes_router.py` — **must stay in the Dockerfile `COPY` line**. `build_library_index` indexes **all** enabled movie and shows libraries (not just the first — a Plex server can expose several, e.g. `TV Shows` + `Cartoons`), and indexes a show that appears in more than one library **once**, preferring the copy with the most playable (non-`missing`) episodes so a dead duplicate can't shadow the real one or inflate the live-diff into churn. The same scan also builds an **id index** keyed by each item's own ids — TMDB, Plex (namespaced by media source, since two servers can reuse a ratingKey) and Tunarr — so two things sharing a title (the two *Aladdin*s, *The Office* US/UK) never collapse into one. The result still unpacks as `movie_map, show_map`; read the id index with `library_id_index(result)`, which returns `None` (title-only matching) for a plain 2-tuple, e.g. a test double. `resolve_by_ids` finds a saved entry by its ids in priority order, heals from a spare id when the first went stale, falls back to title + year only when that names exactly one item, and otherwise reports `missing`/`ambiguous` — it never guesses. "Other Videos" libraries are not read. `build_library_index(url, server=None)` reads **one** server's sources (None = Plex, the same calls as before) and never mixes servers; `build_index_for_server` refuses a server that isn't set up before any library read. Jellyfin items carry tmdb/imdb/jellyfin/tunarr ids. `run_server`, `channel_server` and `tag_channels` live here too (see Media Servers). Tunarr auth lives here as module state (`set_tunarr_auth` / `set_tunarr_auth_from_config` / `tunarr_headers`) rather than a parameter on ~20 functions — callers pass the values in, so the no-`config.json` rule still holds; **every** caller that loads a config must call `set_tunarr_auth_from_config(cfg)` before hitting Tunarr. `build_library_index` distinguishes a **failed** library fetch from an **empty** one: all libraries failing raises rather than returning an empty index (which would otherwise deploy channels with no content); a partial failure warns and continues. Library reads go through `get_library_programs`, which handles both Tunarr's old bare-list response and the paged `{total, result}` one (Tunarr #2423, 2026.11) and returns `None` rather than a partial library if any page fails — **never call `/media-libraries/{id}/programs` directly**.
-- **`create.py`** — thin CLI wrapper around `channel_engine`. Reads `channels.json`, indexes the Tunarr library (case-insensitive exact title match), and deploys (delete-then-create; `--from N` scopes, `--protect N1,N2` preserves specific channels). Builds one index per server its channels need, all before any delete or create; a missing source stops it with nothing deleted. Builds 30-day rolling random schedules (no dead air). The delete/recreate path is **initial-deploy only** — never for live channels. Before any destructive delete it writes a timestamped **gzipped** `tunarr_backup_*.json.gz` (channel + raw `/programming` payload, last **3** kept) — the only way back from a wipe of a lineup Programmarr didn't create. Probe runs never write one. **Measured on a real 156-channel Tunarr: 151 MB raw, 12 MB gzipped, ~20s** — that measurement is why it's compressed and why retention is 3, not 10; don't raise either without re-measuring.
+- **`create.py`** — thin CLI wrapper around `channel_engine`. Reads `channels.json`, indexes the Tunarr library (case-insensitive exact title match), and deploys (delete-then-create; `--from N` scopes, `--protect N1,N2` preserves specific channels). Builds one index per server its channels need, all before any delete or create; a missing source stops it with nothing deleted. Builds 30-day rolling random schedules (no dead air). The delete/recreate path is **initial-deploy only** — never for live channels. Before any destructive delete it writes a timestamped **gzipped** `tunarr_backup_*.json.gz` (channel + raw `/programming` payload, last **3** kept) — the only way back from a wipe of a lineup Programmarr didn't create. Probe runs never write one. **Measured on a real 156-channel Tunarr: 151 MB raw, 12 MB gzipped, ~20s** — that measurement is why it's compressed and why retention is 3, not 10; don't raise either without re-measuring. Every channel is attempted; then a failure exits 3 (`EXIT_PARTIAL`) if at least one channel was created, else 1, as does a run that stopped early; "no content found" is a skip, not a failure. A new channel that can't be programmed is removed. `--result FILE` reports each step, for the web app.
 - **`fetch_images.py`** — sets every channel's Tunarr icon. Verified TMDB logos for
   solo-title/marathon/franchise/network/studio channels (the result's name must match the
   query after normalization — never `results[0]`); generated badge art for every other kind
   and any TMDB miss. Badges upload via Tunarr `POST /api/upload/image`. Channels pinned from
-  the Channels editor (`"icon": {"pinned": true}` in channels.json) are skipped; the script
+  the Channels editor (`"icon": {"pinned": true}` in channels.json) are skipped, and so is a
+  number whose Tunarr channel has a different name (not ours); the script
   never writes channels.json. `tmdb_api_key` is optional — without it everything badges.
   Dry-run by default; `--apply` to commit.
 - **`icon_engine.py`** — shared, **pure, importable** icon policy + verified TMDB searches +
@@ -289,13 +290,13 @@ and must stay in sync with Tunarr. Two rules:
    read/write **`channels.draft.json`** only — never the deployed record. Abandoning a creation
    can at worst leave a stale draft.
 2. **`channels.json` is written in exactly three ways:**
-   - `deploy-selective` (`pipeline_router.py`: `_reconcile_channels_json`) — on a successful
-     `create.py` exit (Nuke mode), writes the deployed set then clears `channels.draft.json`
-     and `deploy_temp.json`.
+   - `deploy-selective` (`pipeline_router.py`: `_reconcile_channels_json`) — Nuke mode: writes
+     what `create.py --result` says was really deployed, also after a partial failure or a crash
+     once the wipe has started. The draft is cleared only on full success.
    - `POST /api/pipeline/surgical-deploy` — Add/Edit mode: diffs draft vs deployed using
      `channel_engine.classify_channels`, executes the minimum Tunarr ops (create/delete/
-     update-in-place/skip), then writes the merged managed set to `channels.json` and clears
-     the draft. The create step passes `--no-delete` to `create.py` so it never wipes existing
+     update-in-place/skip), then writes the merged managed set to `channels.json` and, if
+     nothing failed, clears the draft. The create step passes `--no-delete` to `create.py` so it never wipes existing
      Tunarr channels — it only adds the new ones. Never touches orphan channels; never
      delete-recreates live channels.
    - `POST /api/channels/{number}/apply` — saves one entry and immediately patches Tunarr in
@@ -315,7 +316,7 @@ and must stay in sync with Tunarr. Two rules:
   `prior_managed` (hand-authored on the Channels page, never built by the planner) go to
   the `foreign` bucket and are **never auto-deleted, created, or updated** by a surgical
   deploy. `channels.json` always includes foreign channels in its output.
-- `managed_names` is written into the run's server's planner-state file on every successful deploy — both the
+- `managed_names` is written into the run's server's planner-state file whenever a deploy writes `channels.json` — both the
   surgical path and `_reconcile_channels_json` (the nuke/deploy-selective path). Bootstrapping:
   if `managed_names` is absent, `prior_managed` is empty → nothing is deleted (safe default).
 - A changed **live** channel always lands in `update` (update-in-place) — its Tunarr id and
@@ -324,7 +325,18 @@ and must stay in sync with Tunarr. Two rules:
   distinct from delete-RECREATE (which is always forbidden for live channels).
 - **Orphan** channels (in Tunarr but absent from channels.json) are never passed into
   `classify_channels` and therefore cannot appear in any bucket.
-- The route holds `scheduler.deploy_lock` for the full surgical operation.
+- The route holds `scheduler.deploy_lock` for the full surgical operation, including loading its
+  inputs and diffing; a Nuke (`_stream_nuke`) likewise, and it refuses if its draft was replaced
+  while it waited. Neither deletes a draft built since. Deploys run detached: a browser disconnect doesn't stop one, and the lock is
+  held until the record is written.
+- **The record matches Tunarr.** A failed create is left out, a failed update keeps its old entry,
+  a failed delete keeps its entry and managed name, and the draft is kept so a retry converges.
+  Deletes check the channel's name, not just its number. The other server's channels are written
+  back however the deploy ends.
+- **An Add/Edit the app was killed in** is picked up by the next Add/Edit of the same draft. If the
+  next deploy, Nuke included, is for the *other* server, `_record_interrupted_elsewhere` first
+  records what that one made, under its own server's tag and `managed_names`. A Nuke the app was
+  killed in is not recovered.
 
 Channels in Tunarr without a `channels.json` entry are "orphans" — visible on the Channels
 page as read-only ("Not managed by Programmarr"). We deliberately do not reconstruct intent
@@ -343,6 +355,17 @@ but each channel can point at a different filler list (the Channels editor alrea
 the basis for future era-matched pooling (90s ads → 90s channel; see `docs/ideas.md`).
 **Mid-roll (ads inside a show) is deliberately not used — it doesn't stream on hardware-accelerated
 (QSV) Tunarr; see [`docs/tunarr-commercials-findings.md`](docs/tunarr-commercials-findings.md).**
+
+**Movies play from a custom show (#49).** Tunarr 2026.10.4 removed the `movie` random slot, so
+`channel_engine.program_channel` puts a channel's movies in a Tunarr custom show and schedules
+that. **Every path that programs a channel goes through it** — never post programming directly.
+- If the custom show is refused (seen on Tunarr 1.3.2), it falls back to the movie slot. No version gate.
+- Custom shows are never edited in place: create new, post, then delete the old one. The new one is
+  deleted only on a definite refusal; after a 5xx or no answer both stay, since Tunarr may be
+  using it, and the next successful update clears the leftover.
+- Only shows whose name parses as ours (`… [Programmarr <key>]`, key = hash of the channel id) are
+  ever deleted. `sweep_custom_shows` clears those whose channel is gone.
+- `timeline` channels post a manual lineup and have no custom show.
 
 **Icon pin (optional).** A channel may carry `"icon": {"mode": "badge"|"tmdb"|"custom",
 "url": "…", "pinned": true}` — written only by `POST /api/channels/{number}/icon` (the
@@ -430,9 +453,13 @@ AI" toggle is on; Collections only if opted in.
   read it). Candidates are unchecked by default.
 - **The AI layer merges on top** via `POST /pipeline/validate` with `append=true` (collisions
   renumbered, name-duplicates skipped) — it never overwrites the deterministic lineup.
-- **Deploy runs a cascade that always completes:**
+- **Deploy runs a cascade:**
   - Nuke: `deploy-selective` → (art) → `sync`.
   - Edit: `surgical-deploy` → (art) → `sync`.
+  - A **partial** deploy (ran to its end, created or updated something, but some channels failed)
+    still goes on to art and sync, and still shows as failed with those channels named: `partial`
+    and `failed` on the `done` event. Any other failed deploy stops the cascade. The CLI does the
+    same from `create.py`'s exit code.
   Both stream inline, ending in a per-stage summary. In Edit mode no probe is run — the
   surgical deploy handles all diff logic.
 - **The Planner body is a three-section accordion** (`AccordionSection` component, single-open
@@ -515,7 +542,9 @@ default (`recipes_enabled: false`).
    numbering (two writers on one Tunarr; an orphan shifting numbers) can never silently
    overwrite the wrong channel. The scheduler skips + logs such mismatches instead of scrambling.
 2. **Tunarr is the source of truth.** Each cycle diffs freshly-resolved program ids against the
-   channel's *current* Tunarr programming and patches **only on a difference**. No state file
+   channel's *current* Tunarr programming and patches **only on a difference**. Tunarr's program
+   list holds only what airs in the 30-day lineup, so movies are compared with the custom show's
+   full contents. No state file
    drives correctness — `data/recipe_state.json` is cosmetic UI-only metadata (last-synced
    badges), never read by the diff.
 

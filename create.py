@@ -10,6 +10,10 @@ Usage:
     python create.py --json myfile.json     # use alternate file
     python create.py --probe                # dry run, no changes
     python create.py --no-delete            # create without deleting existing
+
+Exit codes: 0 = everything worked. 3 (EXIT_PARTIAL) = it ran to the end and created channels,
+but at least one other failed or couldn't be deleted. 1 = any other failure: it stopped before
+the end, or created nothing.
 """
 
 import argparse
@@ -29,20 +33,25 @@ from channel_engine import (
     api,
     build_index_for_server,
     channel_server,
+    definitely_refused,
+    delete_from_tunarr,
+    find_empty_channel,
     library_id_index,
-    build_schedule,
     get_plex_sections,
     get_transcode_config,
     load_franchise_index,
+    program_channel,
+    remove_failed_channel,
     resolve_content,
     resolve_title,
     servers_of,
-    set_programming,
     SERVER_NAMES,
+    sweep_custom_shows,
 )
 
 CONFIG_FILE = "config.json"
 DEFAULT_CHANNELS_FILE = "channels.json"
+EXIT_PARTIAL = 3    # some channels created, some failed (argparse uses 2)
 
 
 # ── Config ─────────────────────────────────────────────────────────────────────
@@ -112,11 +121,53 @@ def backup_channels(tunarr_url, channels):
         return None
 
 
+# ── Run result (--result) ──────────────────────────────────────────────────────
+
+class RunResult:
+    """What this run has done to Tunarr so far. With a path it is rewritten after every
+    step, so it's right even if the run is killed; no file means Tunarr wasn't touched.
+
+    undeleted    channels the wipe hasn't deleted yet (at the end: couldn't delete)
+    done         channels finished, or skipped because the library has none of their titles
+    created      how many of `done` were really created, not skipped
+    failed       channels that failed
+    in_progress  the channel being made, with its Tunarr id
+    """
+
+    def __init__(self, path=None):
+        self.path = path
+        self.undeleted, self.done, self.failed, self.in_progress = [], [], [], None
+        self.created = 0
+
+    def save(self):
+        if not self.path:
+            return
+        try:
+            with open(self.path + ".tmp", "w", encoding="utf-8") as f:
+                json.dump({"undeleted": self.undeleted, "done": self.done, "created": self.created,
+                           "failed": self.failed, "in_progress": self.in_progress}, f)
+            os.replace(self.path + ".tmp", self.path)
+        except OSError as e:
+            print(f"  ! Could not write {self.path}: {e}")
+            try:
+                os.remove(self.path)   # out of date, which is worse than none
+            except OSError:
+                pass
+
+
 # ── Channel operations ─────────────────────────────────────────────────────────
 
-def delete_channels(tunarr_url, probe, from_ch=None, protect=None):
+def _named(channels):
+    return ", ".join(f"#{c['number']} {c['name']}" for c in channels)
+
+
+def delete_channels(tunarr_url, probe, from_ch=None, protect=None, result=None):
+    result = result or RunResult()
     protect = protect or set()
-    existing = api(tunarr_url, "GET", "/api/channels") or []
+    existing = api(tunarr_url, "GET", "/api/channels")
+    if existing is None and not probe:
+        print("ERROR: could not read Tunarr's channel list — nothing was changed")
+        sys.exit(1)
     if not existing:
         print("  No existing channels to delete")
         return
@@ -131,12 +182,15 @@ def delete_channels(tunarr_url, probe, from_ch=None, protect=None):
         print(f"  Deleting {len(targets)} channels ({scope})...")
         if not probe:
             backup_channels(tunarr_url, targets)
+            result.undeleted = [{"number": ch["number"], "name": ch["name"]} for ch in targets]
+            result.save()
         for ch in targets:
             if probe:
                 print(f"    [PROBE] Would delete #{ch['number']} {ch['name']}")
             else:
-                result = api(tunarr_url, "DELETE", f"/api/channels/{ch['id']}")
-                if result is not None:
+                if delete_from_tunarr(tunarr_url, f"/api/channels/{ch['id']}"):
+                    result.undeleted.remove({"number": ch["number"], "name": ch["name"]})
+                    result.save()
                     print(f"    Deleted #{ch['number']} {ch['name']}")
                 time.sleep(0.1)
     for ch in preserved:
@@ -186,7 +240,15 @@ def create_channel(tunarr_url, number, name, transcode_id, filler_list_id=None,
             "onDemand": {"enabled": False},
         },
     }
-    result = api(tunarr_url, "POST", "/api/channels", body=body)
+    failure = {}
+    result = api(tunarr_url, "POST", "/api/channels", body=body, failure=failure)
+    if result is None:
+        print(failure["message"])
+        if not definitely_refused(failure):
+            found = find_empty_channel(tunarr_url, number, name)
+            if found:
+                print(f"    Tunarr did make #{number} {name} — carrying on with it")
+                return {"id": found["id"], "found": True}
     if result and "id" not in result:
         result["id"] = channel_id
     return result
@@ -220,6 +282,8 @@ def main():
                         help="Only operate on channels numbered N and above (preserves lower channels)")
     parser.add_argument("--protect", dest="protect", default="", metavar="NUMS",
                         help="Comma-separated channel numbers to protect from deletion")
+    parser.add_argument("--result", default=None, metavar="FILE",
+                        help="Keep FILE (JSON) up to date with which channels are done and which failed")
     args = parser.parse_args()
 
     cfg = load_config()
@@ -301,9 +365,10 @@ def main():
             except ValueError:
                 pass
 
+    result = RunResult(None if args.probe else args.result)
     if not args.no_delete:
         print("\nDeleting existing channels...")
-        delete_channels(tunarr_url, args.probe, from_ch=args.from_ch, protect=protect_set)
+        delete_channels(tunarr_url, args.probe, from_ch=args.from_ch, protect=protect_set, result=result)
 
     # ── Create channels ────────────────────────────────────────────────────────
     print(f"\n{'[PROBE] ' if args.probe else ''}Creating {len(channels)} channels...")
@@ -312,6 +377,7 @@ def main():
     for ch in channels:
         number = ch.get("number")
         name = ch.get("name", "Unnamed")
+        entry = {"number": number, "name": ch.get("name")}
         shuffle = SHUFFLE_MAP.get(ch.get("shuffle", "shuffle"), "shuffle")
         content_list = ch.get("content", [])
 
@@ -337,6 +403,8 @@ def main():
             stats["skipped"] += 1
             if missing:
                 stats["missing_titles"].extend([(name, t) for t in missing])
+            result.done.append(entry)
+            result.save()
             continue
 
         if probe := args.probe:
@@ -352,37 +420,60 @@ def main():
             continue
 
         # Create channel
+        problem = channel_id = None
         ch_result = create_channel(tunarr_url, number, name, transcode_id, filler_list_id=comm_filler,
                                    channel_group=channel_group, stream_mode=stream_mode)
         if not ch_result:
-            print(f"  FAIL #{number} {name} — channel creation failed")
-            stats["skipped"] += 1
-            continue
+            problem = "channel creation failed"
+        else:
+            channel_id = ch_result.get("id")
+            result.in_progress = {**entry, "id": channel_id}
+            result.save()
+            # Build and post schedule (pad opens the commercial gap when enabled)
+            try:
+                if program_channel(tunarr_url, channel_id, name, shuffle, resolved,
+                                   pad_ms=comm_pad_ms, playback=ch.get("playback"),
+                                   new_channel=not ch_result.get("found")) is None:
+                    problem = "programming failed"
+            except ChannelEngineError:
+                problem = "could not build schedule"
 
-        channel_id = ch_result.get("id")
-
-        # Build and post schedule (pad opens the commercial gap when enabled)
-        schedule = build_schedule(shuffle, resolved, pad_ms=comm_pad_ms, playback=ch.get("playback"))
-        if not schedule:
-            print(f"  FAIL #{number} {name} — could not build schedule")
-            stats["skipped"] += 1
-            continue
-
-        prog_result = set_programming(tunarr_url, channel_id, schedule)
-        if prog_result is not None:
+        # Recorded before anything is printed: a print can be what kills a run (closed pipe).
+        if not problem:
+            result.done.append(entry)
+            result.created += 1
+            result.in_progress = None
+            result.save()
             ep_count = sum(len(r["programs"]) for r in resolved)
             print(f"  Created #{number} {name} ({ep_count} programs, shuffle={shuffle})")
             if missing:
                 print(f"    Not found: {', '.join(missing[:5])}{'...' if len(missing) > 5 else ''}")
             stats["created"] += 1
         else:
-            print(f"  FAIL #{number} {name} — programming failed")
+            print(f"  FAIL #{number} {name} — {problem}")
             stats["skipped"] += 1
+            # Don't leave the empty channel behind.
+            if channel_id and not remove_failed_channel(tunarr_url, channel_id):
+                print(f"    Could not remove the unfinished channel #{number} from Tunarr — "
+                      f"delete it there before trying again")
+            result.failed.append(entry)
+            result.in_progress = None
+            result.save()
 
         time.sleep(0.2)
 
+    # ── Clean up after the deleted channels ────────────────────────────────────
+    if not args.probe and not args.no_delete:
+        swept = sweep_custom_shows(tunarr_url)
+        if swept:
+            print(f"  Removed {swept} custom show(s) left by deleted channels")
+
     # ── Summary ────────────────────────────────────────────────────────────────
     print(f"\n{'[PROBE] ' if args.probe else ''}Done: {stats['created']} created, {stats['skipped']} skipped")
+    if result.failed:
+        print(f"Failed ({len(result.failed)}): {_named(result.failed)}")
+    if result.undeleted:
+        print(f"Not deleted ({len(result.undeleted)}): {_named(result.undeleted)}")
 
     if stats["missing_titles"]:
         print(f"\nTitles not found in Tunarr library ({len(stats['missing_titles'])} total):")
@@ -390,6 +481,9 @@ def main():
             print(f"  [{channel_name}] {title}")
         if len(stats["missing_titles"]) > 20:
             print(f"  ... and {len(stats['missing_titles']) - 20} more")
+
+    if result.failed or result.undeleted:
+        sys.exit(EXIT_PARTIAL if result.created else 1)
 
 
 if __name__ == "__main__":

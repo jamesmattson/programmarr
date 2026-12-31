@@ -99,6 +99,10 @@ def env(pr, monkeypatch):
     return e
 
 
+# Every Nuke asks create.py to say what it did (#49).
+RESULT_ARGS = ["--result", "deploy_result.json"]
+
+
 def _channels_file(channels):
     return {"channels": channels, "orphaned": [], "suggested_channels": []}
 
@@ -313,7 +317,7 @@ def test_plex_nuke_protects_and_keeps_jellyfin_channels(env, cfg):
 
     assert '"returncode": 0' in out
     deploy = [r for r in env.runs if r["tag"] == "deploy"][0]
-    assert deploy["args"] == ["--json", "deploy_temp.json", "--protect", "2,5"]
+    assert deploy["args"] == ["--json", "deploy_temp.json", "--protect", "2,5", *RESULT_ARGS]
     saved = env.read("channels.json")
     assert "server" not in saved
     assert saved["channels"] == [_plex(1, "New A"), jelly[0], _plex(3, "New B"), jelly[1]]
@@ -327,7 +331,7 @@ def test_nuke_merges_user_protected_numbers_with_the_other_servers(env):
     out = _nuke(env, _channels_file([_plex(2, "New")]), protected=[1])
     assert '"returncode": 0' in out
     deploy = [r for r in env.runs if r["tag"] == "deploy"][0]
-    assert deploy["args"][-2:] == ["--protect", "1,4"]
+    assert deploy["args"][-4:] == ["--protect", "1,4", *RESULT_ARGS]
     nums = [c["number"] for c in env.read("channels.json")["channels"]]
     assert nums == [1, 2, 4]
 
@@ -342,7 +346,7 @@ def test_jellyfin_nuke_protects_plex_and_strips_the_run_tag(env):
 
     assert '"returncode": 0' in out
     deploy = [r for r in env.runs if r["tag"] == "deploy"][0]
-    assert deploy["args"][-2:] == ["--protect", "1"]
+    assert deploy["args"][-4:] == ["--protect", "1", *RESULT_ARGS]
     saved = env.read("channels.json")
     assert "server" not in saved
     assert saved["channels"] == [plex, _jf(3, "New Jelly")]
@@ -353,17 +357,17 @@ def test_jellyfin_nuke_protects_plex_and_strips_the_run_tag(env):
 def test_nuke_on_another_servers_number_is_refused(env):
     env.config(BOTH_CFG)
     env.write("channels.json", _channels_file([_jf(1, "Jelly")]))
-    with pytest.raises(HTTPException) as e:
-        _nuke(env, _channels_file([_plex(1, "New")]))
-    assert e.value.status_code == 400 and "#1" in e.value.detail
+    out = _nuke(env, _channels_file([_plex(1, "New")]))
+    assert "Channel number(s) #1 already belong" in out and '"returncode": 1' in out
     assert env.runs == [] and env.read("deploy_temp.json") is None
+    assert env.read("channels.draft.json") is not None
 
 
 def test_plex_only_nuke_args_are_unchanged(env):
     env.config(PLEX_ONLY_CFG)
     env.write("channels.json", _channels_file([_plex(1, "Old")]))
     _nuke(env, _channels_file([_plex(1, "New")]))
-    assert env.runs[0]["args"] == ["--json", "deploy_temp.json"]
+    assert env.runs[0]["args"] == ["--json", "deploy_temp.json", *RESULT_ARGS]
     assert env.read("channels.json") == _channels_file([_plex(1, "New")])
 
 
@@ -452,7 +456,7 @@ def test_missing_channels_json_still_means_no_channels(env):
     env.config(BOTH_CFG)
     out = _nuke(env, _channels_file([_plex(1, "New")]))
     assert '"returncode": 0' in out
-    assert env.runs[0]["args"] == ["--json", "deploy_temp.json"]
+    assert env.runs[0]["args"] == ["--json", "deploy_temp.json", *RESULT_ARGS]
     assert env.read("channels.json") == _channels_file([_plex(1, "New")])
 
 
@@ -559,7 +563,7 @@ def test_plex_nuke_protects_and_restores_parked_channels(env):
 
     assert '"returncode": 0' in out
     deploy = [r for r in env.runs if r["tag"] == "deploy"][0]
-    assert deploy["args"] == ["--json", "deploy_temp.json", "--protect", "2,5"]
+    assert deploy["args"] == ["--json", "deploy_temp.json", "--protect", "2,5", *RESULT_ARGS]
     assert env.read("channels.json")["channels"] == [
         _plex(1, "New A"), parked[0], _plex(3, "New B"), parked[1]]
     assert env.read(SIDECAR) is None          # back in channels.json: settled
@@ -569,10 +573,10 @@ def test_nuke_on_a_parked_number_is_refused(env):
     env.config(BOTH_CFG)
     env.write("channels.json", _channels_file([]))
     env.write(SIDECAR, _channels_file([_jf(1, "Jelly")]))
-    with pytest.raises(HTTPException) as e:
-        _nuke(env, _channels_file([_plex(1, "New")]))
-    assert e.value.status_code == 400 and "#1" in e.value.detail
+    out = _nuke(env, _channels_file([_plex(1, "New")]))
+    assert "Channel number(s) #1 already belong" in out and '"returncode": 1' in out
     assert env.runs == [] and env.read(SIDECAR) is not None
+    assert env.read("channels.draft.json") is not None
 
 
 def test_full_nuke_supersedes_this_servers_own_parked_channels(env):

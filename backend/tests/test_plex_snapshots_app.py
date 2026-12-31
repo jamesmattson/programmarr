@@ -114,9 +114,8 @@ def test_surgical_deploy_from_the_planner(app, snapshot, auth):
     events = app.drain(asyncio.run(app.pr.run_surgical_deploy()))
 
     assert _done(events) == 0
-    # Today the stream also forwards create.py's own done event mid-stream (log
-    # "surgical_create.log") before its final one. Pinned as-is: not this PR's to change.
-    assert [e["log"] for e in events if e["type"] == "done"] == ["surgical_create.log", "surgical"]
+    # Only its own done event: create.py's, mid-stream, could pass for the outcome.
+    assert [e["log"] for e in events if e["type"] == "done"] == ["surgical"]
     assert app.read("channels.draft.json") is None
     touched = {w["url"] for w in world.writes()}
     assert not any("t-orphan" in u or "t-hand" in u or "t-frasier" in u for u in touched)

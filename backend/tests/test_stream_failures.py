@@ -127,6 +127,9 @@ def test_mid_stream_failure_still_emits_done(monkeypatch, tmp_path):
     class P:
         stdout = ExplodingStdout()
         returncode = None
+        killed = False
+        def kill(self):
+            P.killed = True
         async def wait(self):
             return None
 
@@ -137,3 +140,4 @@ def test_mid_stream_failure_still_emits_done(monkeypatch, tmp_path):
     evs = events(drain(pr._stream("create.py", [], "deploy")))
     assert evs[-1]["type"] == "done" and evs[-1]["returncode"] == -1
     assert "pipe died" in evs[-1]["error"]
+    assert P.killed      # not left running, still changing Tunarr, behind that 'done'

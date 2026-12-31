@@ -50,8 +50,9 @@ class FakeTunarr:
         self.current = programming or {}   # channel id -> program ids it plays now
         self.calls = []                    # (method, path)
         self.posted = {}                   # channel id -> program ids POSTed
+        self.custom_shows = {}             # custom show id -> its POSTed body
 
-    def api(self, url, method, path, body=None, timeout=60):
+    def api(self, url, method, path, body=None, timeout=60, failure=None):
         self.calls.append((method, path))
         if path == "/api/media-sources":
             return self.sources
@@ -61,6 +62,12 @@ class FakeTunarr:
             return PROGRAMS[path.split("/media-libraries/")[1].split("/")[0]]
         if path == "/api/transcode_configs":
             return [{"id": "tc"}]
+        if path == "/api/custom-shows" and method == "GET":
+            return [{"id": i, "name": b["name"]} for i, b in self.custom_shows.items()]
+        if path == "/api/custom-shows" and method == "POST":
+            show_id = f"cs-{len(self.custom_shows) + 1}"
+            self.custom_shows[show_id] = body
+            return {"id": show_id}
         if path == "/api/channels" and method == "GET":
             return self.channels
         if path == "/api/channels" and method == "POST":
@@ -246,6 +253,7 @@ def test_from_above_every_channel_still_indexes_plex_as_before(tunarr, deploy):
         ("GET", "/api/media-libraries/pt/programs"),
         ("GET", "/api/transcode_configs"),
         ("GET", "/api/channels"),
+        ("GET", "/api/custom-shows"),       # the sweep after a run that may delete (#49)
     ]
 
 

@@ -78,7 +78,8 @@ def probe(url: str, tunarr: bool = False, headers: dict | None = None) -> dict:
     repeats the URL — both used to leak the Plex token back to the caller.
     """
     try:
-        headers = {**(channel_engine.tunarr_headers() if tunarr else {}), **(headers or {})}
+        if headers is None:
+            headers = channel_engine.tunarr_headers() if tunarr else {}
         req = urllib.request.Request(url, headers=headers)
         with urllib.request.urlopen(req, timeout=5) as r:
             return {"ok": True, "status": r.status}
@@ -102,15 +103,11 @@ def check_tunarr(url: str, username: str = "", password: str = "") -> dict:
     url = (url or "").rstrip("/")
     if not url:
         return {"ok": False, "error": "No Tunarr URL given"}
-    prior = channel_engine._TUNARR_AUTH
-    try:
-        channel_engine.set_tunarr_auth(username, password)
-        result = {**probe(f"{url}/api/channels", tunarr=True), "url": url}
-    finally:
-        # Never let a connection test leave the process authenticated as
-        # whatever was being tried.
-        channel_engine._TUNARR_AUTH = prior
-    return result
+    # SECURITY: the typed login goes straight into this request. Never through the
+    # shared set_tunarr_auth state: another request can put the saved login there
+    # mid-test, and it would be sent to whatever URL was typed.
+    headers = channel_engine.tunarr_headers(login=(username, password))
+    return {**probe(f"{url}/api/channels", tunarr=True, headers=headers), "url": url}
 
 
 def check_plex(url: str, token: str) -> dict:
@@ -121,7 +118,7 @@ def check_plex(url: str, token: str) -> dict:
         return {"ok": False, "error": "No Plex token given"}
     # /library/sections proves we can read the library, which is what Programmarr
     # actually needs — a bare / accepts any token.
-    result = {**probe(f"{url}/library/sections", headers={"X-Plex-Token": token}), "url": url}
+    result = {**probe(f"{url}/library/sections", headers=channel_engine.plex_headers(token)), "url": url}
 
     if result.get("ok"):
         # Many self-hosted Plex servers have "Allow unauthenticated access on the
@@ -159,7 +156,7 @@ def get_status():
             # the issue template asks for it.
             tr["version"] = channel_engine.get_tunarr_version(tunarr)
     if plex and token:
-        pr = {**probe(f"{plex}/", headers={"X-Plex-Token": token}), "url": plex}
+        pr = {**probe(f"{plex}/", headers=channel_engine.plex_headers(token)), "url": plex}
 
     return {"tunarr": tr, "plex": pr}
 

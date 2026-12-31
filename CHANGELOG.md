@@ -22,8 +22,35 @@ All notable changes to Programmarr are documented here. This project follows
   (export → build → deploy) is for one server. An Add/Edit deploy never changes or deletes the
   other server's channels, and the Planner remembers picks per server.
 
+### Fixed
+
+- **Channels with movies play again on Tunarr 2026.10.4 and later** (#49). Those versions
+  removed the kind of schedule slot Programmarr used for movies, so channels with movies were
+  created empty. Movies now play from a Tunarr custom show that Programmarr makes for each
+  channel. Older Tunarr versions that don't accept the custom show still get the old slot.
+- **Live channels with more movies than fit in Tunarr's 30-day lineup** are no longer rewritten
+  on every check when nothing changed. This applies where the movies play from a custom show.
+- **A channel that fails now fails the deploy.** The other channels are still tried, the failed
+  ones are named at the end, and a new channel that couldn't be filled is removed instead of
+  being left empty. Before, the deploy reported success.
+- **Programmarr's record matches Tunarr after a failed deploy.** Only what was really created,
+  updated or deleted is saved, and the lineup you built is kept, so deploying it again does the
+  rest.
+- **Save and Apply and live updates report it** when Tunarr refuses the programming.
+- **The Deploy step no longer waits forever when a request is refused.** It shows the reason and
+  lets you try again.
+- **A Nuke that waits for another deploy no longer mixes with it.** It works from what that deploy
+  left, and stops if you built a different lineup in the meantime. A finished deploy no longer
+  removes a lineup you built while it ran.
+
 ### Changed
 
+- **Channel art and the Plex sync still run when only some channels failed**, in the web app and
+  the CLI. The deploy still shows as failed, with the failed channels named. Both are skipped if
+  the deploy stopped before the end, or didn't create or update anything.
+- **Channel art leaves other people's channels alone.** If the Tunarr channel at a number has a
+  different name than the one in `channels.json`, its icon isn't touched.
+- **A deploy started in the web app finishes even if you close the browser.**
 - **Nuke keeps the other server's channels** (#36). Nuke wipes only the server you're
   building for. The other server's channels stay in Tunarr and in `channels.json`, and new
   channels are numbered around them. This holds even if that server has since been removed
@@ -43,6 +70,46 @@ All notable changes to Programmarr are documented here. This project follows
   only Jellyfin has. This only affects setups whose Tunarr also has a Jellyfin source.
 - The error for a Tunarr with no supported source now ends "Emby and local-folder sources are
   not supported." instead of "Jellyfin/Emby support is not implemented yet."
+
+### Upgrade notes
+
+- **Channels the bug already left empty:** live channels repair themselves on the next check,
+  if live updates are turned on. The others count as unchanged in Add/Edit, so it won't fix
+  them: open each one and use Save and Apply, or deploy with Nuke.
+- **You will see new custom shows in Tunarr**, named like
+  `Action Movies [Programmarr 0123456789ab]`. Don't delete, rename or reuse them: Programmarr
+  replaces a channel's custom show when it updates the channel, and deletes it with the channel.
+- **Tunarr's own upgrade may have made custom shows** named like `Action Movies Movies` (the
+  channel's name, then "Movies"). Programmarr never deletes these, so they are left behind once
+  it rebuilds the channel. You can delete one by hand when no channel uses it any more.
+- **Duplicating a channel in Tunarr shares its custom show.** The copy can lose its movies when
+  Programmarr updates or deletes the original.
+
+## [0.9.3] — 2026-12-27
+
+### Security
+
+Reported privately by @Fatman032. If anyone you don't fully trust could reach port 7979,
+upgrade, then reset your Plex token (and Tunarr password, if you set one) and delete the old
+files in `data/logs/`.
+
+- **The Plex token is no longer sent in web addresses.** A crafted request to the collection
+  poster address could return an error containing the saved Plex token, and the same kind of
+  error could write it to the logs. The token now travels in a request header everywhere, and
+  the poster address accepts only numeric ids.
+- **The status check can no longer return a Plex token** that was saved with a line break in it.
+- **Testing a connection can no longer send the saved Tunarr login to the address being
+  tested.** The test shared its login with other requests running at the same moment.
+
+### Fixed
+
+- **Saving a channel in the editor keeps its pinned icon** (#48).
+
+### Known issues
+
+- **Channels with movies are created empty on Tunarr 2026.10.4 and later** (#49). Not fixed in
+  this release. A deploy removes the old channels first, so hold off on deploying movie
+  channels on those Tunarr versions until the fix is out.
 
 ## [0.9.2] — 2026-11-30
 

@@ -307,3 +307,9 @@ express strict cross-media release order); the live diff is unaffected because
 read_channel_programming extracts content ids from either lineup shape. Rejected: exact
 movie/episode alternation via generated manual lineups for interleaved too (loses Tunarr's
 rolling-window randomization and 30-day horizon for no user-visible gain).
+
+Since #49 the movies play from a Tunarr custom show instead of a movie slot (Tunarr 2026.10.4
+removed that slot). The custom show stores them in release order and its slot uses "next"; the
+weights are the same. The lineup only has the movies that fit in its 30 days, so
+read_channel_programming also reads the custom show's contents. A Tunarr that refuses the
+custom show still gets the chronological movie slot.

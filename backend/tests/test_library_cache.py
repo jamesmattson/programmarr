@@ -421,8 +421,9 @@ def test_a_surgical_deploy_that_raises_mid_way_still_clears(pr, monkeypatch):
     async def run():
         resp = await pr.run_surgical_deploy()
         return [chunk async for chunk in resp.body_iterator]
-    with pytest.raises(RuntimeError):
-        asyncio.run(run())
+    chunks = asyncio.run(run())
+    assert "disk went away" in chunks[-2]
+    assert json.loads(chunks[-1][6:]) == {"type": "done", "returncode": 1, "log": "surgical"}
     assert _cleared()
 
 
