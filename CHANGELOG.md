@@ -6,6 +6,45 @@ All notable changes to Programmarr are documented here. This project follows
 
 ## [Unreleased]
 
+### Fixed
+
+- **Channels with movies play again on Tunarr 2026.10.4 and later** (#49). Those versions
+  removed the kind of schedule slot Programmarr used for movies, so channels with movies were
+  created empty. Movies now play from a Tunarr custom show that Programmarr makes for each
+  channel. Older Tunarr versions that don't accept the custom show still get the old slot.
+- **Live channels with more movies than fit in Tunarr's 30-day lineup** are no longer rewritten
+  on every check when nothing changed. This applies where the movies play from a custom show.
+- **A channel that fails now fails the deploy.** The other channels are still tried, the failed
+  ones are named at the end, and a new channel that couldn't be filled is removed instead of
+  being left empty. Before, the deploy reported success.
+- **Programmarr's record matches Tunarr after a failed deploy.** Only what was really created,
+  updated or deleted is saved, and the lineup you built is kept, so deploying it again does the
+  rest.
+- **Save and Apply and live updates report it** when Tunarr refuses the programming.
+
+### Changed
+
+- **Channel art and the Plex sync still run when only some channels failed**, in the web app and
+  the CLI. The deploy still shows as failed, with the failed channels named. Both are skipped if
+  the deploy stopped before the end, or didn't create or update anything.
+- **Channel art leaves other people's channels alone.** If the Tunarr channel at a number has a
+  different name than the one in `channels.json`, its icon isn't touched.
+- **A deploy started in the web app finishes even if you close the browser.**
+
+### Upgrade notes
+
+- **Channels the bug already left empty:** live channels repair themselves on the next check,
+  if live updates are turned on. The others count as unchanged in Add/Edit, so it won't fix
+  them: open each one and use Save and Apply, or deploy with Nuke.
+- **You will see new custom shows in Tunarr**, named like
+  `Action Movies [Programmarr 0123456789ab]`. Don't delete, rename or reuse them: Programmarr
+  replaces a channel's custom show when it updates the channel, and deletes it with the channel.
+- **Tunarr's own upgrade may have made custom shows** named like `Action Movies Movies` (the
+  channel's name, then "Movies"). Programmarr never deletes these, so they are left behind once
+  it rebuilds the channel. You can delete one by hand when no channel uses it any more.
+- **Duplicating a channel in Tunarr shares its custom show.** The copy can lose its movies when
+  Programmarr updates or deletes the original.
+
 ## [0.9.3] — 2026-12-27
 
 ### Security

@@ -12,6 +12,8 @@ everywhere else (see icon_engine.icon_attempts for the policy):
     gets a badge (badge_renderer) uploaded via Tunarr POST /api/upload/image.
   * channels pinned from the Channels editor ("icon": {"pinned": true} in
     channels.json) are skipped. This script NEVER writes channels.json.
+  * a Tunarr channel with a different name than ours at that number is
+    someone else's and is left alone.
 
 "tmdb_api_key" in config.json is OPTIONAL — without it everything badges.
 
@@ -122,7 +124,7 @@ def main():
     tunarr_chs = get_tunarr_channels(tunarr_url)
     print()
 
-    stats = {"tmdb": 0, "badge": 0, "pinned": 0, "no_channel": 0, "failed": 0}
+    stats = {"tmdb": 0, "badge": 0, "pinned": 0, "no_channel": 0, "other": 0, "failed": 0}
     verb = "Set" if args.apply else "[DRY RUN] Would set"
 
     for ch_def in channels_def:
@@ -138,6 +140,10 @@ def main():
         if not tch:
             print(f"  SKIP #{number} {name} — not found in Tunarr (not deployed yet?)")
             stats["no_channel"] += 1
+            continue
+        if not channel_engine.same_channel_name(tch.get("name"), name):
+            print(f"  SKIP #{number} {name} — that number is '{tch.get('name')}' in Tunarr, left alone")
+            stats["other"] += 1
             continue
 
         spec = hints.get(name.lower(), {})
@@ -187,6 +193,7 @@ def main():
           f"{stats['tmdb']} TMDB logos, {stats['badge']} badges, "
           f"{stats['pinned']} pinned (skipped), "
           f"{stats['no_channel']} not in Tunarr"
+          + (f", {stats['other']} with a different channel at that number" if stats["other"] else "")
           + (f", {stats['failed']} failed" if stats["failed"] else ""))
 
 

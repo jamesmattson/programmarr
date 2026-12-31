@@ -16,7 +16,7 @@ import {
   api, streamPipeline, StreamEvent, PlexCollection, PlexLibrary, CollectionSelection,
   LibraryFacets, CandidateSpec, CandidateKind, EntityFacet, GenreDecadeFacet, BlendFacet, ValidateResult,
   FillerList, Commercials, TvMovieGenreFacet, PlannerStateFile, ProgrammingBlock,
-  FranchiseCandidate, DeployPreviewResult, ThemeFacet,
+  FranchiseCandidate, DeployPreviewResult, ThemeFacet, FailedChannel,
 } from '../api/client';
 import TerminalOutput from '../components/TerminalOutput';
 
@@ -90,12 +90,12 @@ interface PlannerState {
 
 // ── Shared helpers ─────────────────────────────────────────────────────────────
 
-function ResultsCard({ title, subtitle, children }: { title: string; subtitle?: string; children: React.ReactNode }) {
+function ResultsCard({ title, subtitle, warn, children }: { title: string; subtitle?: string; warn?: boolean; children: React.ReactNode }) {
   return (
     <Card withBorder p="lg">
       <Group gap="sm" mb="lg" wrap="nowrap">
-        <ThemeIcon color="green" variant="light" size="xl" radius="xl" style={{ flexShrink: 0 }}>
-          <IconCheck size={20} />
+        <ThemeIcon color={warn ? 'yellow' : 'green'} variant="light" size="xl" radius="xl" style={{ flexShrink: 0 }}>
+          {warn ? <IconAlertCircle size={20} /> : <IconCheck size={20} />}
         </ThemeIcon>
         <Box>
           <Text fw={700} size="lg">{title}</Text>
@@ -2025,6 +2025,8 @@ function DeployStep({ setup }: { setup: SetupState }) {
   const [phase, setPhase] = useState<'idle' | 'deploying' | 'art' | 'sync' | 'done'>('idle');
   const [deployLines, setDeployLines] = useState<string[]>([]);
   const [deployOk, setDeployOk] = useState(false);
+  // Set when the deploy finished but these channels failed: art and sync still ran.
+  const [failedChannels, setFailedChannels] = useState<FailedChannel[] | null>(null);
   const [artLines, setArtLines] = useState<string[]>([]);
   const [artStatus, setArtStatus] = useState<CascadeStatus>('pending');
   const [syncLines, setSyncLines] = useState<string[]>([]);
@@ -2142,21 +2144,28 @@ function DeployStep({ setup }: { setup: SetupState }) {
 
   async function runCascade() {
     // 1) Deploy — Nuke uses deploy-selective (wipe+rebuild); Edit uses surgical diff.
-    setPhase('deploying'); setDeployLines([]);
+    setPhase('deploying'); setDeployLines([]); setDeployOk(false); setFailedChannels(null);
+    setArtStatus('pending'); setArtLines([]); setShowArt(false);
+    setSyncStatus('pending'); setSyncLines([]); setShowSync(false);
+    let failed = null as FailedChannel[] | null;
+    const onDeployEvent = (ev: StreamEvent) => {
+      if (ev.type === 'line') setDeployLines(l => [...l, ev.text]);
+      if (ev.type === 'done' && ev.partial) failed = ev.failed ?? [];
+    };
     let dcode: number;
     if (setup.mode === 'edit') {
       // Surgical deploy: create new, delete removed, update changed, leave unchanged.
-      dcode = await streamPipeline('/pipeline/surgical-deploy', {}, (ev) => { if (ev.type === 'line') setDeployLines(l => [...l, ev.text]); });
+      dcode = await streamPipeline('/pipeline/surgical-deploy', {}, onDeployEvent);
     } else {
       const body = {
         selections: channelSels.map(s => ({ original_number: s.number, deploy_number: s.deployNumber, include: s.include })),
         protected_numbers: protectedNums,
         no_delete: false,
       };
-      dcode = await streamPipeline('/pipeline/deploy-selective', {}, (ev) => { if (ev.type === 'line') setDeployLines(l => [...l, ev.text]); }, body);
+      dcode = await streamPipeline('/pipeline/deploy-selective', {}, onDeployEvent, body);
     }
-    const dok = dcode === 0; setDeployOk(dok);
-    if (!dok) { setPhase('done'); return; }
+    const dok = dcode === 0; setDeployOk(dok); setFailedChannels(failed);
+    if (!dok && !failed) { setPhase('done'); return; }
 
     // 2) Art (optional)
     if (setup.fetchArt) {
@@ -2202,20 +2211,33 @@ function DeployStep({ setup }: { setup: SetupState }) {
 
   // ── Done summary ──
   if (phase === 'done') {
-    const syncFailed = deployOk && syncStatus === 'warn';
+    const partial = failedChannels !== null;
+    const cascaded = deployOk || partial;   // art and sync ran
+    const syncFailed = cascaded && syncStatus === 'warn';
     return (
       <Stack gap="lg">
         <ResultsCard
-          title={deployOk ? `${deployStats.created ?? '?'} channels are live in Tunarr` : 'Deploy failed'}
-          subtitle={deployOk ? 'Here’s how it went' : 'Check the output below'}
+          warn={!deployOk}
+          title={deployOk ? `${deployStats.created ?? '?'} channels are live in Tunarr`
+            : partial ? 'Deploy failed for some channels' : 'Deploy failed'}
+          subtitle={deployOk ? 'Here’s how it went'
+            : partial ? 'The other channels are live in Tunarr. Deploy again to retry the ones that failed.'
+            : 'Check the output below'}
         >
           <Stack gap="sm" mb="md">
-            <StatusRow status={deployOk ? 'ok' : 'warn'} label={
+            {partial ? (
+              <Box>
+                <StatusRow status="warn" label="These channels couldn’t be created, updated or deleted:" />
+                <Box pl={34} mt={4}>
+                  {failedChannels.map((c, i) => <Text key={i} size="sm">#{c.number} {c.name}</Text>)}
+                </Box>
+              </Box>
+            ) : <StatusRow status={deployOk ? 'ok' : 'warn'} label={
               deployStats.updated !== null
                 ? `${deployStats.created ?? 0} created · ${deployStats.updated} updated · ${deployStats.deleted ?? 0} deleted`
                 : `${deployStats.created ?? '—'} channels deployed${deployStats.skipped ? `, ${deployStats.skipped} skipped` : ''}`
-            } />
-            {deployOk && (
+            } />}
+            {cascaded && (
               <StatusRow status={artStatus} label={
                 artStatus === 'skip' ? 'Channel art — skipped'
                   : artStatus === 'ok' ? 'Channel art fetched'
@@ -2225,17 +2247,19 @@ function DeployStep({ setup }: { setup: SetupState }) {
                 {(artStatus === 'ok' || artStatus === 'warn') && <Button size="compact-xs" variant="subtle" color="gray" onClick={() => setShowArt(v => !v)}>details</Button>}
               </StatusRow>
             )}
-            {deployOk && syncStatus === 'ok' && <StatusRow status="ok" label="Plex sync complete — your channels are in the guide" />}
+            {cascaded && syncStatus === 'ok' && <StatusRow status="ok" label={partial
+              ? 'Plex sync complete — the channels that worked are in the guide'
+              : 'Plex sync complete — your channels are in the guide'} />}
           </Stack>
 
-          {deployOk && <Collapse in={showArt}><Box mb="md"><TerminalOutput lines={artLines} done success={artStatus === 'ok'} height={180} /></Box></Collapse>}
+          {cascaded && <Collapse in={showArt}><Box mb="md"><TerminalOutput lines={artLines} done success={artStatus === 'ok'} height={180} /></Box></Collapse>}
 
           {/* Prominent, can't-miss manual-step callout when Plex didn't auto-sync. */}
           {syncFailed && (
             <Alert color="yellow" variant="light" icon={<IconAlertCircle size={18} />} mb="md"
               title="One more step — add your channels to Plex">
               <Text size="sm" mb="xs">
-                Your channels are live in <b>Tunarr</b>, but Plex couldn’t add them to its guide automatically.
+                {partial ? 'The channels that worked are' : 'Your channels are'} live in <b>Tunarr</b>, but Plex couldn’t add them to its guide automatically.
                 Until you do this once, the channels <b>won’t appear in Plex Live TV</b>:
               </Text>
               <Stack gap={2} mb="sm">
@@ -2263,7 +2287,7 @@ function DeployStep({ setup }: { setup: SetupState }) {
 
           {!deployOk && <Box mb="md"><TerminalOutput lines={deployLines} done success={false} /></Box>}
 
-          {deployOk && tunarrUrl && (
+          {cascaded && tunarrUrl && (
             <Group mb="md" gap="sm">
               <Button component="a" href={tunarrUrl} target="_blank" rel="noreferrer" variant="light" color="blue" size="sm" leftSection={<IconExternalLink size={14} />}>Open Tunarr</Button>
               {!syncFailed && plexLiveTvUrl && <Button component="a" href={plexLiveTvUrl} target="_blank" rel="noreferrer" variant="light" color="grape" size="sm" leftSection={<IconExternalLink size={14} />}>Open Plex Live TV</Button>}

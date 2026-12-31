@@ -7,7 +7,8 @@ response fields it reads. Written for two audiences:
   Anything on this list is load-bearing for at least one downstream tool.
 - **Programmarr contributors**, as the list of places an upstream change can bite us.
 
-Verified against **Tunarr 1.3.13**. Programmarr does not gate on a version number — it
+Verified against **Tunarr 1.3.13**; the custom-show parts against the source of 1.3.2 and
+2026.9.3 to 2026.12.1. Programmarr does not gate on a version number — it
 probes for the endpoints it needs and reports what's missing, because a missing endpoint
 is directly observable and a minimum-version guess isn't.
 
@@ -24,15 +25,19 @@ is directly observable and a minimum-version guess isn't.
 | POST | `/api/channels` | Create a channel | `id` |
 | PUT | `/api/channels/{id}` | Set/clear a channel icon | whole object (round-tripped) |
 | DELETE | `/api/channels/{id}` | Remove channels on a wipe-and-rebuild deploy | — |
-| GET | `/api/channels/{id}/programming` | Read the current lineup — drives change detection and pre-delete backups | `programs` (dict keyed by program id), `lineup[].type`, `lineup[].id` |
+| GET | `/api/channels/{id}/programming` | Read the current lineup — drives change detection and pre-delete backups | `programs` (dict keyed by program id), `lineup[].type`, `lineup[].id`, `schedule.slots[].type`, `schedule.slots[].customShowId` |
 | POST | `/api/channels/{id}/programming` | Write a channel's schedule | — |
+| GET | `/api/custom-shows` | Find the custom shows Programmarr made, by name | `id`, `name` |
+| POST | `/api/custom-shows` | Make the custom show a channel's movies play from | `id` |
+| DELETE | `/api/custom-shows/{id}` | Remove one that was replaced, or whose channel is gone | — |
+| GET | `/api/custom-shows/{id}/programs` | Read all of a live channel's movies for change detection | `[].id` |
 | POST | `/api/upload/image` | Upload generated channel badge art | `fileUrl` |
 | GET | `/api/filler-lists` | Populate the commercials picker | `id`, `name`, `contentCount` |
 | GET | `/api/xmltv.xml` | Plex DVR sync and the guide grid | channel ids of the form `C{number}.{...}.tunarr.com` |
 
 ## Request payload shapes we depend on
 
-Two request bodies are effectively a contract. If either changes shape, Programmarr
+Three request bodies are effectively a contract. If one changes shape, Programmarr
 writes a channel that looks fine and plays nothing.
 
 **`POST /api/channels/{id}/programming`** — the schedule payload
@@ -49,13 +54,43 @@ writes a channel that looks fine and plays nothing.
     "padMs": 0,
     "padStyle": "episode",
     "randomDistribution": "uniform",
-    "slots": [{ "type": "show|movie", "order": "next|chronological", "weight": 1 }]
+    "slots": [
+      { "type": "show", "id": "<uuid>", "showId": "<show id>",
+        "order": "next|shuffle", "weight": 1, "cooldownMs": 0 },
+      { "type": "custom-show", "id": "<uuid>", "customShowId": "<custom show id>",
+        "order": "next|shuffle", "weight": 1, "cooldownMs": 0 }
+    ]
   }
 }
 ```
 
+A channel has at most one `custom-show` slot, holding all its movies. Channels set to strict
+release order post `{"type": "manual", "lineup": [...], "append": false}` instead and use no
+custom show.
+
 `padMs` opens the gaps that `fillerCollections` fills at playback — that's how
 Programmarr does commercials between shows.
+
+**`POST /api/custom-shows`** — a channel's movies, oldest first
+(`channel_engine._create_custom_show`):
+
+```json
+{
+  "name": "Action Movies [Programmarr 0123456789ab]",
+  "programs": [{ "type": "content", "id": "<program id>", "duration": 7200000 }],
+  "syncMediaSourceId": null,
+  "syncMediaSourceType": null,
+  "syncExternalPlaylistId": null
+}
+```
+
+The 12 characters are a hash of the channel's id. The name is the only mark of ownership:
+Programmarr never deletes a custom show whose name isn't in this form.
+
+**Older Tunarr.** Tunarr 2026.10.4 removed the `movie` slot from random schedules. If
+`POST /api/custom-shows` fails, as it does on 1.3.2, which wants fuller program objects,
+Programmarr posts `{"type": "movie", "order": "chronological|shuffle", ...}` instead. It
+tries the custom show first every time and doesn't check the version.
 
 **`POST /api/channels`** — the create body (`create.py:create_channel`) sets
 `transcodeConfigId`, `streamMode`, `groupTitle`, `guideMinimumDuration`,
@@ -75,6 +110,16 @@ These aren't endpoints, but a change to any of them would be just as breaking:
 - **`programs` in the programming response is keyed by program id**, and those ids match
   the ones from `/api/media-libraries/{id}/programs`. That shared id-space is what makes
   change detection possible without a state file.
+- **A `custom-show` slot with `order: "next"` plays the show in its stored order.** That is
+  how movies stay in release order.
+- **`programs` in the programming response covers only what airs in the lineup**, about 30
+  days. A channel can have more movies than that, so change detection adds the ids from
+  `/api/custom-shows/{id}/programs`, which are in the same id-space.
+- **The contents of a deleted custom show read as an empty list** (`200 []`). Programmarr takes
+  that, or a 404, to mean the channel needs rebuilding. Any other failure skips the channel.
+- **Deleting a channel leaves its custom show**, so Programmarr deletes it itself.
+- **A 4xx other than 408 means nothing was changed.** After a 5xx or no answer, Programmarr
+  keeps the new custom show, since the schedule may have been saved.
 - **XMLTV channel ids encode the channel number** as the first dotted segment
   (`C10.97.tunarr.com` → channel 10). Plex DVR sync parses this.
 

@@ -25,7 +25,7 @@ change; don't restate it back into `CLAUDE.md`.
 | GET | `/api/channels/{number}` | Single channel by number; 404 if not found |
 | PUT | `/api/channels/{number}` | In-place update of one channel; 404 if not found |
 | DELETE | `/api/channels/{number}` | Remove one channel; 404 if not found |
-| POST | `/api/channels/{number}/apply` | **Save-and-Apply**: push one channel to Tunarr **in place** (preserves Tunarr id/Plex mapping). The channel must already exist in Tunarr and in `channels.json`. Acquires `deploy_lock` to avoid racing the scheduler. Returns `{ok,number,program_count}`; 404 if not in `channels.json`, 400 if Tunarr not configured, 409 on engine error. An entry found through a **spare id** (its first id went stale) gets the item's current ids written back into `channels.json`; an entry found only by title + year is never rewritten. Clears the library cache once Tunarr has been patched, even if a later step fails. |
+| POST | `/api/channels/{number}/apply` | **Save-and-Apply**: push one channel to Tunarr **in place** (preserves Tunarr id/Plex mapping). The channel must already exist in Tunarr and in `channels.json`. Acquires `deploy_lock` to avoid racing the scheduler. Returns `{ok,number,program_count}`; 404 if not in `channels.json`, 400 if Tunarr not configured, 409 on engine error, including Tunarr refusing the programming. An entry found through a **spare id** (its first id went stale) gets the item's current ids written back into `channels.json`; an entry found only by title + year is never rewritten. Clears the library cache once Tunarr has been patched, even if a later step fails. |
 | GET | `/api/channels/{number}/review` | Checks one channel against the library **now**, without deploying or writing anything: `{missing_count, missing:[{label,why}], healed_count, ambiguous_count, ambiguous:[{label,kind,current,options:[{kind,title,year,entry}]}]}` (lists capped, counts true). `ambiguous` lists plain titles that name more than one movie/show; `current` indexes the option that plays now; each option's `entry` is the pinned entry to save. `?refresh=true` rescans. 404 if not in `channels.json`, 400 if Tunarr not configured, 502 if Tunarr can't be read. |
 | POST | `/api/channels/{number}/icon` | Set/pin the channel's Tunarr icon. Body `{"mode": "badge"\|"tmdb"\|"custom"\|"clear", "url"?}`. badge/tmdb/custom pin the choice in channels.json (skipped by automatic art passes); clear resets to the Tunarr default and unpins. 409 if the channel isn't deployed or no verified TMDB logo exists. |
 | GET | `/api/library/titles` | Titles from `plex_library.csv` (for autocomplete) |
@@ -52,10 +52,21 @@ change; don't restate it back into `CLAUDE.md`.
 | GET | `/api/pipeline/collections/{id}/poster` | Proxy Plex collection poster image |
 | POST | `/api/pipeline/collections/apply` | Append selected collections into **`channels.draft.json`** |
 | POST | `/api/pipeline/probe` | SSE-stream `create.py --probe` |
-| POST | `/api/pipeline/deploy` | SSE-stream `create.py`; query params: `protected` (comma-separated channel numbers to preserve), `no_delete` (bool) |
-| POST | `/api/pipeline/deploy-selective` | JSON body `DeployRequest{selections, protected_numbers, no_delete}`; reads **`channels.draft.json`**, filters to selected entries, writes `deploy_temp.json`, SSE-streams `create.py`. On `returncode=0`, runs `_reconcile_channels_json` to write `channels.json` from the deployed set and clean up staging files. |
-| POST | `/api/pipeline/images` | SSE-stream `fetch_images.py --apply` |
+| POST | `/api/pipeline/deploy` | SSE-stream `create.py` on `channels.json`; query params: `from_channel` (deploy only this number and up), `protected` (comma-separated channel numbers to preserve), `no_delete` (bool). Doesn't write `channels.json`. |
+| POST | `/api/pipeline/deploy-selective` | **Nuke.** JSON body `DeployRequest{selections, protected_numbers, no_delete}`; reads **`channels.draft.json`**, filters to selected entries, writes `deploy_temp.json`, SSE-streams `create.py --result`. On `returncode=0`, `_reconcile_channels_json` writes `channels.json` from the deployed set and removes the draft. If some channels failed or `create.py` died after it began changing Tunarr, only what was done is recorded and the draft is kept; if Tunarr was never touched, nothing is written. 404 without a draft. |
+| POST | `/api/pipeline/surgical-deploy` | **Add/Edit.** No body. SSE-streams the smallest set of changes that turns `channels.json` into **`channels.draft.json`**: update in place, delete, create (through `create.py --no-delete`). A failed create is left out of `channels.json`, a failed update keeps its old entry, a failed delete keeps its entry. If anything failed, `returncode=1` and the draft is kept, so running it again does the rest. A deploy cut off by the app being killed is picked up on the next run of the same draft. 404 without a draft, 400 if Tunarr not configured. |
+| POST | `/api/pipeline/images` | SSE-stream `fetch_images.py --apply`. Skips a number whose Tunarr channel has a different name. |
 | POST | `/api/pipeline/sync` | SSE-stream `sync_plex.py` |
+
+**Deploy streams.** `deploy`, `deploy-selective` and `surgical-deploy` run to the end even if the
+client disconnects, and hold `deploy_lock` until then. Each ends in one `done` event; its
+`returncode` is non-zero if any channel failed or couldn't be deleted. A channel with none of its
+titles in the library is skipped, not failed. If `deploy-selective` or
+`surgical-deploy` failed for some channels but ran to its end, saved `channels.json`, and created
+(or updated) at least one, `done` also has `partial: true` and `failed: [{number, name}]`, the
+channels that couldn't be created, updated or deleted. The web app runs `images` and `sync` only
+after a deploy that returned 0 or was partial. (`create.py` itself, and so `deploy`, returns 3 for
+partial.)
 
 ## Recipe API Endpoints (`backend/routers/recipes_router.py`)
 

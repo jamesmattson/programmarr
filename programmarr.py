@@ -7,6 +7,8 @@ import subprocess
 import sys
 import urllib.request
 
+from create import EXIT_PARTIAL
+
 RESET  = "\033[0m"
 BOLD   = "\033[1m"
 DIM    = "\033[2m"
@@ -213,7 +215,8 @@ def confirm_deploy_scope():
 
 
 def probe_and_deploy(extra_args=None):
-    """Run probe, print output, ask confirmation, deploy if yes. Returns True on success."""
+    """Run probe, print output, ask confirmation, deploy if yes.
+    Returns True if it finished and there are new channels, even if others failed."""
     extra = extra_args or []
     step("Running probe (dry run)...")
     result = run(["create.py", "--probe"] + extra)
@@ -228,8 +231,11 @@ def probe_and_deploy(extra_args=None):
 
     step("Deploying channels...")
     result = run(["create.py"] + extra)
+    if result.returncode == EXIT_PARTIAL:
+        error("Some channels failed - they are named in the output above. The others were deployed.")
+        return True
     if result.returncode != 0:
-        error("Deploy failed.")
+        error("Deploy did not finish cleanly - some channels may be missing. See the output above.")
         return False
 
     success("Channels deployed.")

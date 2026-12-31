@@ -26,6 +26,13 @@ refactor that stops sending `channel_engine.tunarr_headers()` fails here.
 whose Plex ids overlap the first's and which repeats some of its titles — the
 setup where mixing up servers would go wrong.
 
+Like Tunarr since 2026.10.4, the fake rejects a "movie" slot and plays movies from
+custom shows (#49). `World(old_tunarr=True)` is Tunarr 1.3.2 there: it accepts the movie
+slot and rejects the way we send a custom show's programs. `world.broken[(method, path)]`
+makes a Tunarr request fail with that status, or go unanswered when it is None.
+`world.broken_channels[(step, channel name)]` does it for one channel's "create", "program"
+or "delete"; there, None means Tunarr did it and only the answer got lost.
+
 Unknown routes raise, so a script that starts calling a new endpoint fails
 loudly here rather than getting a quiet empty answer.
 """
@@ -296,11 +303,18 @@ class World:
     """Plex + Tunarr state. Build once per test; it records every request."""
 
     def __init__(self, existing_channels=None, dvr_mapped=None, second_server=False,
-                 programming=None, tunarr_auth=None):
+                 programming=None, tunarr_auth=None, custom_shows=None, old_tunarr=False):
         self.requests = []          # every request, in order: {method, url, body}
         self.created = {}           # channel id -> body["channel"], from POST /api/channels
         # channel id -> programming payload: last POSTed, or seeded for existing channels
         self.programming = dict(programming or {})
+        # custom show id -> {"name", "programs"}; the ones Tunarr makes count up from 1
+        self.custom_shows = dict(custom_shows or {})
+        self._custom_shows_made = 0
+        self.old_tunarr = old_tunarr
+        self.lineup_fits = None     # how many of a channel's programs air; None = all
+        self.broken = {}
+        self.broken_channels = {}
         self.dvr_mapped = list(dvr_mapped if dvr_mapped is not None else ["10", "11"])
         self.existing_channels = list(existing_channels or [])
         self.servers = [_primary_server()] + ([_second_server()] if second_server else [])
@@ -452,7 +466,60 @@ class World:
             return mc(status=0)
         raise AssertionError(f"unexpected Plex request: {method} {path}")
 
+    def _channel_step(self, step, name, path, action):
+        """Do one step for a channel, or fail it as world.broken_channels says."""
+        code = self.broken_channels.get((step, name), 200)
+        if code not in (200, None):
+            raise _http_error(path, code, "fake refusal")
+        action()
+        if code is None:
+            raise urllib.error.URLError("timed out")
+
+    def _channel_name(self, cid):
+        return next((c["name"] for c in self.all_channels() if c["id"] == cid), None)
+
+    def _check_slots(self, path, body):
+        """Refuse the slots Tunarr refuses."""
+        for slot in (body.get("schedule") or {}).get("slots", []):
+            if slot["type"] == "movie" and not self.old_tunarr:
+                raise _http_error(path, 400, "slots: Invalid input (no such slot type: movie)")
+            if slot["type"] == "custom-show":
+                show = self.custom_shows.get(slot["customShowId"])
+                if not show or not any(p["duration"] > 0 for p in show["programs"]):
+                    raise _http_error(path, 400, "playlist has no content to schedule")
+                if slot["order"] not in ("next", "shuffle", "ordered_shuffle"):
+                    raise _http_error(path, 500, f"bad custom show order {slot['order']}")
+
+    def _custom_shows(self, method, path, body):
+        if method == "GET" and path == "/api/custom-shows":
+            return _json([{"id": i, "name": s["name"], "contentCount": len(s["programs"])}
+                          for i, s in self.custom_shows.items()])
+        if method == "POST" and path == "/api/custom-shows":
+            sync = {"syncMediaSourceId", "syncMediaSourceType", "syncExternalPlaylistId"}
+            if self.old_tunarr or not sync <= set(body):
+                raise _http_error(path, 400, "programs: Invalid input")
+            self._custom_shows_made += 1
+            sid = f"c0000000-0000-4000-8000-{self._custom_shows_made:012d}"
+            self.custom_shows[sid] = {"name": body["name"], "programs": body["programs"]}
+            return _json({"id": sid, "name": body["name"], "contentCount": len(body["programs"])})
+        if method == "DELETE":
+            sid = path.rsplit("/", 1)[1]
+            if self.custom_shows.pop(sid, None) is None:
+                raise _http_error(path, 404)
+            return _json({"id": sid})
+        if method == "GET" and path.endswith("/programs"):
+            sid = path.split("/")[3]      # one that is gone gets an empty list, not a 404
+            programs = self.custom_shows.get(sid, {"programs": []})["programs"]
+            return _json([{"type": "custom", "id": p["id"], "program": {}, "customShowId": sid,
+                           "index": i} for i, p in enumerate(programs)])
+        raise AssertionError(f"unexpected Tunarr request: {method} {path}")
+
     def _tunarr(self, method, path, body):
+        if (method, path) in self.broken:
+            code = self.broken[(method, path)]
+            raise _http_error(path, code) if code else urllib.error.URLError("timed out")
+        if path.startswith("/api/custom-shows"):
+            return self._custom_shows(method, path, body)
         if method == "GET" and path == "/api/media-sources":
             return _json(self.media_sources())
         for srv in self.servers:
@@ -468,17 +535,34 @@ class World:
         if method == "GET" and path.startswith("/api/channels/") and path.endswith("/programming"):
             cid = path.split("/")[3]
             empty = {"programs": {}, "lineup": [], "totalPrograms": 0}
-            return _json(self.programming.get(cid, empty))
+            saved = self.programming.get(cid, empty)
+            if isinstance(saved.get("programs"), list):     # as POSTed; Tunarr lists what airs
+                saved = {**programming_payload(saved["programs"][:self.lineup_fits]),
+                         "schedule": saved["schedule"]}
+            return _json(saved)
         if method == "POST" and path == "/api/channels":
             ch = body["channel"]
-            self.created[ch["id"]] = ch
+            if any(c["number"] == ch["number"] for c in self.all_channels()):
+                raise _http_error(path, 500, f"Channel with number {ch['number']} already exists")
+            self._channel_step("create", ch["name"], path,
+                               lambda: self.created.update({ch["id"]: ch}))
             return _json(ch)
         if method == "POST" and path.startswith("/api/channels/") and path.endswith("/programming"):
-            self.programming[path.split("/")[3]] = body
+            cid = path.split("/")[3]
+            self._check_slots(path, body)
+            self._channel_step("program", self._channel_name(cid), path,
+                               lambda: self.programming.update({cid: body}))
             return _json({})
         if method == "DELETE" and path.startswith("/api/channels/"):
             cid = path.split("/")[3]
-            self.existing_channels = [c for c in self.existing_channels if c["id"] != cid]
+            name = self._channel_name(cid)
+            if name is None:
+                raise _http_error(path, 404)
+
+            def remove():
+                self.existing_channels = [c for c in self.existing_channels if c["id"] != cid]
+                self.created.pop(cid, None)
+            self._channel_step("delete", name, path, remove)
             return _json({})
         if method == "GET" and path == "/api/xmltv.xml":
             return _Response(self.xmltv().encode())
@@ -507,8 +591,8 @@ def _json(obj):
     return _Response(json.dumps(obj).encode())
 
 
-def _http_error(url, code):
-    return urllib.error.HTTPError(url, code, "fake", {}, io.BytesIO(b""))
+def _http_error(url, code, text=""):
+    return urllib.error.HTTPError(url, code, "fake", {}, io.BytesIO(text.encode()))
 
 
 def programming_payload(program_ids):

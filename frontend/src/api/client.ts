@@ -405,7 +405,10 @@ export interface DeployPreviewResult {
 export type StreamEvent =
   | { type: 'start'; cmd: string; log: string }
   | { type: 'line'; text: string }
-  | { type: 'done'; returncode: number; log: string };
+  // partial: a deploy that finished, but where the channels in `failed` didn't work.
+  | { type: 'done'; returncode: number; log: string; partial?: boolean; failed?: FailedChannel[] };
+
+export interface FailedChannel { number: number; name: string }
 
 export async function streamPipeline(
   endpoint: string,

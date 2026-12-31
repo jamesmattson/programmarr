@@ -35,12 +35,14 @@ def fake_tunarr(monkeypatch):
     """
     rec = type("Rec", (), {"channels": [], "programmed": None})()
 
-    def fake_api(tunarr_url, method, path, body=None, timeout=60):
+    def fake_api(tunarr_url, method, path, body=None, timeout=60, failure=None):
         if method == "GET" and path == "/api/channels":
             return rec.channels
+        if path == "/api/custom-shows":      # where a movie channel's movies go
+            return [] if method == "GET" else {"id": "cs1"}
         raise AssertionError(f"unexpected api call: {method} {path}")
 
-    def fake_set_programming(tunarr_url, channel_id, schedule_payload):
+    def fake_set_programming(tunarr_url, channel_id, schedule_payload, failure=None):
         rec.programmed = (channel_id, schedule_payload)
         return {"ok": True}
 

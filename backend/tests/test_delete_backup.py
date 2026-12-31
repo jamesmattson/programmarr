@@ -18,6 +18,7 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+import channel_engine
 import create
 
 
@@ -29,7 +30,7 @@ CHANNELS = [
 
 def fake_api(calls):
     """Stand in for channel_engine.api, recording every call."""
-    def _api(url, method, path, body=None, timeout=60):
+    def _api(url, method, path, body=None, timeout=60, failure=None):
         calls.append((method, path))
         if method == "GET" and path == "/api/channels":
             return list(CHANNELS)
@@ -46,6 +47,7 @@ def test_backup_written_before_delete(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     calls = []
     monkeypatch.setattr(create, "api", fake_api(calls))
+    monkeypatch.setattr(channel_engine, "api", create.api)
 
     create.delete_channels("http://tunarr", probe=False)
 
@@ -70,6 +72,7 @@ def test_probe_writes_no_backup(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     calls = []
     monkeypatch.setattr(create, "api", fake_api(calls))
+    monkeypatch.setattr(channel_engine, "api", create.api)
 
     create.delete_channels("http://tunarr", probe=True)
 
@@ -83,6 +86,7 @@ def test_backup_failure_does_not_block_delete(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     calls = []
     monkeypatch.setattr(create, "api", fake_api(calls))
+    monkeypatch.setattr(channel_engine, "api", create.api)
     monkeypatch.setattr(create, "open", None, raising=False)
 
     def boom(*a, **k):
@@ -100,6 +104,7 @@ def test_rotation_keeps_last_n(tmp_path, monkeypatch):
     for i in range(5):
         (tmp_path / f"tunarr_backup_2020010{i}T000000Z.json.gz").write_text("{}", encoding="utf-8")
     monkeypatch.setattr(create, "api", fake_api([]))
+    monkeypatch.setattr(channel_engine, "api", create.api)
 
     create.backup_channels("http://tunarr", CHANNELS)
 
