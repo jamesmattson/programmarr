@@ -30,7 +30,8 @@ if str(ROOT) not in sys.path:
 
 import channel_blocks
 from conftest import movie
-from test_channel_server_resolve import BOTH_CFG, JELLY, PLEX, tunarr  # noqa: F401 (fixture)
+from test_channel_server_resolve import (BOTH_CFG, JELLY, PLEX, FakeTunarr,  # noqa: F401
+                                         tunarr)
 
 PLEX_ONLY_CFG = {k: v for k, v in BOTH_CFG.items() if not k.startswith("jellyfin")}
 JELLY_ONLY_CFG = {k: v for k, v in BOTH_CFG.items() if not k.startswith("plex")}
@@ -73,6 +74,7 @@ def env(pr, monkeypatch):
     # test_probe.py replaces _locked_stream for good; route it to the recorder here too.
     monkeypatch.setattr(pr, "_locked_stream", fake_stream)
     monkeypatch.setattr(channel_engine, "load_franchise_index", lambda d: {})
+    monkeypatch.setattr(channel_engine, "api", FakeTunarr([PLEX, JELLY]).api)
 
     class Env:
         pass

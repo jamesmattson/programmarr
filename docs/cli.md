@@ -10,6 +10,12 @@ run standalone.
 > [`config.json.example`](../config.json.example) and the **Advanced Configuration** table in
 > the [README](../README.md#advanced-configuration) for every key (including `tunarr_stream_mode`
 > and `tunarr_channel_group`).
+>
+> **Also using the web app?** Let both share one folder, so each knows the other's channels:
+> run `docker exec -it programmarr python /app/programmarr.py`, or outside Docker point
+> `PROGRAMMARR_DATA` at the app's data folder, e.g. `PROGRAMMARR_DATA=./data python
+> programmarr.py` (PowerShell: `$env:PROGRAMMARR_DATA = ".\data"`). `programmarr.py` then keeps
+> `config.json`, `channels.json` and all its other files there. Don't deploy from both at once.
 
 ## Requirements
 

@@ -8,10 +8,20 @@ channels.json (the deployed record) instead of channels.draft.json (what compose
 import asyncio
 import json
 
+import pytest
+
+import channel_engine
+from test_channel_server_resolve import PLEX, FakeTunarr
+
+
+@pytest.fixture(autouse=True)
+def plex_only_tunarr(monkeypatch):
+    monkeypatch.setattr(channel_engine, "api", FakeTunarr([PLEX]).api)
+
 
 async def _collect(pr, **kwargs):
     """Call run_probe and drain its StreamingResponse (the fake _locked_stream is a no-op)."""
-    resp = await pr.run_probe(**kwargs)
+    resp = await pr.run_probe(**{"from_channel": None, "protected": None, **kwargs})
     async for _ in resp.body_iterator:
         pass
     return resp

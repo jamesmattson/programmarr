@@ -80,7 +80,14 @@ class FakeTunarr:
             return {}
         if path.endswith("/programming") and method == "GET":
             cid = path.split("/")[3]
-            return {"programs": {pid: {} for pid in self.current.get(cid, ())}}
+            ids = self.current.get(cid, ())
+            return {"programs": {pid: {} for pid in ids}, "totalPrograms": len(ids),
+                    "lineup": [{"type": "content", "id": pid} for pid in ids]}
+        if path.endswith("/programs?limit=1"):
+            cid = path.split("/")[3]
+            known = {p["id"]: p for lib in PROGRAMS.values() for p in lib}
+            return {"result": [known[pid]["program"] for pid in self.current.get(cid, ())
+                               if pid in known][:1]}
         if method == "DELETE":
             return {}
         raise AssertionError(f"unexpected Tunarr call {method} {path}")

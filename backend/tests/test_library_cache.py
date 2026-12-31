@@ -208,6 +208,43 @@ def test_the_cache_is_cleared_before_the_client_sees_done(monkeypatch, scans):
     assert asyncio.run(run()) is None
 
 
+@pytest.fixture
+def nuke(pr, monkeypatch):
+    """A Nuke's stream over _fake_stream, with nothing deployed yet."""
+    from test_channel_server_resolve import PLEX, FakeTunarr
+    monkeypatch.setattr(channel_engine, "api", FakeTunarr([PLEX]).api)
+    monkeypatch.setattr(scheduler, "deploy_lock", asyncio.Lock())
+    _fake_stream(monkeypatch)
+    draft = {"channels": [{"number": 1, "name": "New", "content": ["Dune"]}]}
+    (pr._test_data_dir / "channels.draft.json").write_text(json.dumps(draft))
+    return lambda: pr._stream_nuke(pr.DeployRequest(selections=[pr.DeploySelection(
+        original_number=1, deploy_number=1, include=True)]), draft)
+
+
+def test_a_nuke_clears_the_cache_before_the_client_sees_done(nuke, scans):
+    _warm(scans)
+
+    async def run():
+        async for chunk in nuke():
+            if '"done"' in chunk:
+                return json.loads(chunk[6:])["returncode"], library_cache._state["value"]
+    assert asyncio.run(run()) == (0, None)
+
+
+def test_a_nuke_cut_off_part_way_clears_the_cache(nuke, scans):
+    _warm(scans)
+
+    async def run():
+        stream = nuke()
+        async for chunk in stream:
+            if "working" in chunk:
+                break
+        assert library_cache._state["value"] is not None
+        await stream.aclose()
+    asyncio.run(run())
+    assert _rescans_next_time(scans)
+
+
 def test_the_surgical_deploy_clears_the_cache(pr, monkeypatch, scans):
     ch = {"number": 1, "name": "Kept", "shuffle": "shuffle", "content": ["Dune"]}
     for name in ("channels.json", "channels.draft.json"):

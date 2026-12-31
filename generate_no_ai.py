@@ -90,6 +90,15 @@ def load_csv(path):
         sys.exit(1)
 
 
+def load_config():
+    """config.json, or {} — this script works without one."""
+    try:
+        with open("config.json", encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
 def parse_year(val):
     try:
         return int(val)
@@ -155,9 +164,9 @@ def main():
     # numbers, and new channels are numbered around them. None for a Plex-only file.
     # Includes any the CLI's AI path parked in the kept-channels sidecar.
     try:
-        kept = channel_engine.kept_with_sidecar(channel_engine.read_channel_record(args.out),
-                                                channel_engine.read_kept_sidecar(args.out),
-                                                server)
+        record = channel_engine.read_channel_record(args.out)
+        sidecar = channel_engine.read_kept_sidecar(args.out)
+        kept = channel_engine.kept_with_sidecar(record, sidecar, server)
     except channel_engine.ChannelEngineError as e:
         print(f"ERROR: {e}")
         sys.exit(1)
@@ -301,8 +310,16 @@ def main():
         "specialty": specialty_channels,
     }
     counts = {cat: len(bucket_map.get(cat, [])) for cat in channel_blocks.CANONICAL_ORDER}
+    # Also step over channels only Tunarr knows of that the deploy will keep.
+    cfg = load_config()
+    channel_engine.set_tunarr_auth_from_config(cfg)
+    taken = channel_engine.numbers_in_use(kept)
+    unrecorded, note = channel_engine.unrecorded_numbers(
+        (cfg.get("tunarr_url") or "").rstrip("/"), server, record + sidecar, args.start, taken)
+    if note:
+        print(f"\n{note}")
     numbers = channel_blocks.assign_numbers(order, counts, args.start,
-                                            skip=channel_engine.numbers_in_use(kept) or None)
+                                            skip=taken | unrecorded or None)
 
     print("\nCategory order and numbers:")
     for cat in order:

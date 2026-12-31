@@ -10,6 +10,16 @@ Covers:
 
 import json
 
+import pytest
+
+import channel_engine
+from test_channel_server_resolve import PLEX, FakeTunarr
+
+
+@pytest.fixture(autouse=True)
+def plex_only_tunarr(monkeypatch):
+    monkeypatch.setattr(channel_engine, "api", FakeTunarr([PLEX]).api)
+
 
 def _write_json(path, data):
     path.parent.mkdir(parents=True, exist_ok=True)

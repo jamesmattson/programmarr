@@ -25,7 +25,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 import channel_engine
-from test_channel_server_resolve import BOTH_CFG
+from test_channel_server_resolve import BOTH_CFG, JELLY, PLEX, FakeTunarr
 
 PLEX_ONLY_CFG = {k: v for k, v in BOTH_CFG.items() if not k.startswith("jellyfin")}
 
@@ -194,6 +194,8 @@ def cli(tmp_path, monkeypatch):
         return Done()
 
     monkeypatch.setattr(programmarr, "run", fake_run)
+    monkeypatch.delenv("PROGRAMMARR_DATA", raising=False)
+    monkeypatch.setattr(channel_engine, "api", FakeTunarr([PLEX, JELLY]).api)
     monkeypatch.setattr(programmarr, "ask_yn", lambda prompt, default="n": "Deploy" in prompt)
     monkeypatch.setattr("builtins.input", lambda prompt="": "")
     programmarr._runs = runs

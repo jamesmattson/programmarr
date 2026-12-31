@@ -393,6 +393,36 @@ def _numbers_held_elsewhere(server: str, strict: bool = True) -> set[int]:
     return _channel_numbers(_kept_elsewhere(server, strict))
 
 
+def _tunarr_for_check() -> str:
+    """Tunarr's URL from the config, with its login applied."""
+    cfg = _load_config()
+    channel_engine.set_tunarr_auth_from_config(cfg)
+    return (cfg.get("tunarr_url") or "").rstrip("/")
+
+
+def _unrecorded_elsewhere(server: str, protected=(), from_ch: Optional[int] = None) -> list[dict]:
+    """The channels a wipe for `server` must keep though neither channels.json nor the
+    sidecar says they are another server's (channel_engine.unrecorded_to_keep). Raises ChannelEngineError when
+    Tunarr can't be read. Reads Tunarr: not for the event loop."""
+    recorded = _deployed_channels() + _parked_channels()
+    try:
+        return channel_engine.unrecorded_to_keep(
+            _tunarr_for_check(), server, recorded, from_ch,
+            {*protected, *_numbers_held_elsewhere(server)})
+    except channel_engine.ChannelEngineError as e:
+        raise channel_engine.ChannelEngineError(f"{e} — nothing was wiped or deployed, try again")
+
+
+def _numbers_to_avoid(server: str, start: int) -> set[int]:
+    """Numbers from `start` up that a new channel of `server` can't have: what the other
+    server's channels hold, recorded or not. Works without Tunarr (then only the recorded
+    ones; the deploy still checks). Reads Tunarr: not for the event loop."""
+    held = _numbers_held_elsewhere(server, strict=False)
+    recorded = _deployed_channels(strict=False) + _parked_channels(strict=False)
+    return held | channel_engine.unrecorded_numbers(
+        _tunarr_for_check(), server, recorded, start, held)[0]
+
+
 def _refuse_mixed_draft(draft: dict) -> None:
     """400 when a draft holds channels of another server than the draft's own (say,
     untagged Plex collection channels in a Jellyfin draft): one run deploys one
@@ -1982,10 +2012,11 @@ async def validate(
         channel_engine.tag_channels(new_channels, run)
         kept = existing.get("channels", [])
         used = {c.get("number") for c in kept}
-        # The other server's deployed channels keep their numbers (see compose).
-        taken = used | _numbers_held_elsewhere(run, strict=False)
-        seen_names = {(c.get("name") or "").strip().lower() for c in kept}
         next_free = (max(used) + 1) if used else 1
+        # The other server's deployed channels keep their numbers (see compose).
+        lowest = min([next_free, *channel_engine.numbers_in_use(new_channels)])
+        taken = used | await asyncio.to_thread(_numbers_to_avoid, run, lowest)
+        seen_names = {(c.get("name") or "").strip().lower() for c in kept}
         added = 0
         skipped_dupes = 0
         for ch in new_channels:
@@ -2347,7 +2378,7 @@ def compose_channels(req: ComposeRequest):
     cfg_order = channel_blocks.resolve_order(_load_config().get("channel_order"))
     counts = {cat: len(buckets.get(cat, [])) for cat in cfg_order}
     numbers = channel_blocks.assign_numbers(cfg_order, counts, req.start,
-                                            skip=_numbers_held_elsewhere(server, strict=False) or None)
+                                            skip=_numbers_to_avoid(server, req.start) or None)
 
     channels: list[dict] = []
     for cat in cfg_order:
@@ -2410,6 +2441,11 @@ async def run_collections(
     return _sse(_stream("generate_from_collections.py", args, "collections"))
 
 
+def _number_list(text: Optional[str]) -> set[int]:
+    """The numbers in a comma-separated query parameter."""
+    return {int(n) for n in (text or "").split(",") if n.strip().isdecimal()}
+
+
 @router.post("/pipeline/probe")
 async def run_probe(from_channel: Optional[str] = Query(None), protected: str = Query("")):
     # Review the in-progress Planner lineup (compose + AI extras + collections all write
@@ -2435,15 +2471,16 @@ async def run_probe(from_channel: Optional[str] = Query(None), protected: str = 
             _refuse_mixed_draft(draft)
             other_numbers = _channel_numbers(
                 _kept_elsewhere(_draft_server(draft), record=deployed))
+            try:
+                other_numbers |= _channel_numbers(await asyncio.to_thread(
+                    _unrecorded_elsewhere, _draft_server(draft), _number_list(protected),
+                    next(iter(_number_list(from_channel)), None)))
+            except channel_engine.ChannelEngineError as e:
+                raise HTTPException(502, str(e))
     if from_channel:
         args += ["--from", from_channel]
     if other_numbers:
-        kept = set(other_numbers)
-        for n in (protected or "").split(","):
-            try:
-                kept.add(int(n.strip()))
-            except ValueError:
-                pass
+        kept = other_numbers | _number_list(protected)
         args += ["--protect", ",".join(str(n) for n in sorted(kept))]
     elif protected:
         # Keep the "would delete" preview honest in keep-mode (protected channels survive).
@@ -2640,7 +2677,11 @@ async def _stream_nuke(req: DeployRequest, draft: dict) -> AsyncGenerator[str, N
             for line in await asyncio.to_thread(
                     _record_interrupted_elsewhere, _draft_server(draft), tunarr_url):
                 yield _emit(line)
-            args = _prepare_nuke(req, draft)
+            unrecorded = [] if req.no_delete else await asyncio.to_thread(
+                _unrecorded_elsewhere, _draft_server(draft), req.protected_numbers)
+            if unrecorded:
+                yield _emit(channel_engine.unrecorded_note(unrecorded))
+            args = _prepare_nuke(req, draft, unrecorded)
         except Exception as e:
             why = e.detail if isinstance(e, HTTPException) else e
             yield _emit(f"  ! Deploy stopped: {why}")
@@ -2670,9 +2711,9 @@ async def _stream_nuke(req: DeployRequest, draft: dict) -> AsyncGenerator[str, N
             library_cache.invalidate()     # also when cut off before 'done'
 
 
-def _prepare_nuke(req: DeployRequest, draft: dict) -> list[str]:
+def _prepare_nuke(req: DeployRequest, draft: dict, unrecorded: list[dict]) -> list[str]:
     """Write deploy_temp.json, the lineup create.py has to deploy; returns its arguments.
-    Call with deploy_lock held."""
+    `unrecorded` is what _unrecorded_elsewhere found. Call with deploy_lock held."""
     sel_map = {s.original_number: s for s in req.selections if s.include}
     new_channels = [
         {**ch, "number": sel_map[ch["number"]].deploy_number}
@@ -2684,7 +2725,8 @@ def _prepare_nuke(req: DeployRequest, draft: dict) -> list[str]:
     # them in Tunarr (whether or not that server is still set up — their own tag says
     # whose they are), and refuse a lineup that would reuse one of their numbers.
     # Plex-only: nothing to protect, so the args are exactly what they always were.
-    other_numbers = _numbers_held_elsewhere(_draft_server(draft))
+    # `unrecorded` channels are protected the same way, but never enter channels.json.
+    other_numbers = _numbers_held_elsewhere(_draft_server(draft)) | _channel_numbers(unrecorded)
     clash = sorted(other_numbers & {ch["number"] for ch in new_channels})
     if clash:
         raise channel_engine.ChannelEngineError(
@@ -2842,7 +2884,7 @@ def deploy_preview(req: DeployPreviewRequest = DeployPreviewRequest()):
     the "delete" bucket (they will be wiped and recreated from scratch).  Foreign
     (hand-authored) channels are listed in "foreign" as always.
     """
-    desired, deployed, prior_managed, others, _server = _load_deploy_inputs()
+    desired, deployed, prior_managed, others, server = _load_deploy_inputs()
 
     def _entry(ch: dict) -> dict:
         return {"number": ch.get("number"), "name": ch.get("name", "")}
@@ -2861,7 +2903,12 @@ def deploy_preview(req: DeployPreviewRequest = DeployPreviewRequest()):
                 delete_items.append(_entry(ch))
             else:
                 foreign_items.append(_entry(ch))
-        # The other server's channels are kept by a Nuke too (run_deploy_selective).
+        # The other server's channels are kept by a Nuke too (run_deploy_selective),
+        # also those only Tunarr knows of.
+        try:
+            others = others + _unrecorded_elsewhere(server)
+        except channel_engine.ChannelEngineError as e:
+            raise HTTPException(502, str(e))
         foreign_items.extend(_entry(ch) for ch in others)
         return {
             "create": create_items,

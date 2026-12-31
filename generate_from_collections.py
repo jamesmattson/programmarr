@@ -146,6 +146,13 @@ def main():
     replaced = [ch for ch in existing if ch.get("number", 0) >= args.base and not is_other(ch)]
     others_above = [ch for ch in existing if ch.get("number", 0) >= args.base and is_other(ch)]
     taken = channel_engine.numbers_in_use([ch for ch in existing if is_other(ch)])
+    # Also number around channels only Tunarr knows of that the deploy will keep.
+    channel_engine.set_tunarr_auth_from_config(cfg)
+    unrecorded, note = channel_engine.unrecorded_numbers(
+        (cfg.get("tunarr_url") or "").rstrip("/"), "plex", existing + sidecar, args.base, taken)
+    taken |= unrecorded
+    if note:
+        print(f"{note}\n")
 
     # Names of the channels below --base for --condense matching
     kept_names = {ch.get("name", "").lower().strip() for ch in below}

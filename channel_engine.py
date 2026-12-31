@@ -908,6 +908,119 @@ def settle_kept_sidecar(record_path, record, server, rebuilt=True):
         os.remove(path)
 
 
+# ── Channels in Tunarr that nothing here recorded ──────────────────────────────────
+# The CLI and the web app may keep separate records, a run can be killed before it saves
+# one, and people make channels by hand. So before a wipe, a channel no record names is
+# looked at in Tunarr itself, and kept unless it plays only from the run's own server.
+
+def _read_for_wipe(tunarr_url, path, what, shape, timeout=60):
+    """One Tunarr read a wipe depends on: raises unless the reply is a `shape`."""
+    failure = {}
+    try:
+        reply = api(tunarr_url, "GET", path, timeout=timeout, failure=failure)
+    except ValueError as e:         # tunarr_url is missing or isn't a URL
+        reply, failure = None, {"message": str(e)}
+    if not isinstance(reply, shape):
+        why = failure.get("message", "").strip(" !")
+        raise ChannelEngineError(
+            f"Could not read {what} from Tunarr{f' ({why})' if why else ''}, so Programmarr "
+            f"can't tell which channels play from another media server")
+    return reply
+
+
+def _plays_own(programming, own_sources):
+    """Pure: does a channel play anything from the media source ids `own_sources`?"""
+    return any((p.get("program") or {}).get("mediaSourceId") in own_sources
+               for p in programming["programs"].values())
+
+
+def _plays_from_elsewhere(programming, own_sources):
+    """Pure: does a channel (its GET /programming reply) play anything that isn't known to
+    come from the media source ids `own_sources`? No programs, or only flex: False.
+
+    `programs` holds every program that airs, those from custom shows included. One
+    whose source Tunarr no longer knows is missing there, and unless it is from a custom
+    show from `lineup` too, which is then shorter than `totalPrograms`. A redirect plays
+    another channel, whatever that is."""
+    programs, lineup = programming["programs"], programming["lineup"]
+    if any((p.get("program") or {}).get("mediaSourceId") not in own_sources
+           for p in programs.values()):
+        return True
+    if any(item.get("type") != "flex" and item.get("id") not in programs for item in lineup):
+        return True
+    return (programming.get("totalPrograms") or 0) > len(lineup)
+
+
+def _starts_with_own(tunarr_url, channel_id, own_sources):
+    """Is the one program Tunarr names for this channel from `own_sources`? A tiny read, so a
+    recorded channel rarely needs the full one. False also when it fails or reads oddly."""
+    try:
+        reply = api(tunarr_url, "GET", f"/api/channels/{channel_id}/programs?limit=1", failure={})
+        return reply["result"][0]["mediaSourceId"] in own_sources
+    except (KeyError, IndexError, TypeError, ValueError):
+        return False
+
+
+def unrecorded_to_keep(tunarr_url, server, recorded, from_ch=None, protected=(), timeout=60):
+    """The Tunarr channels a wipe for `server` must keep although no record says they are
+    another server's: those playing from any server but `server` (_plays_from_elsewhere), as
+    [{number, name}].
+
+    An entry of `recorded` with a channel's number and name makes it this run's to wipe, but
+    only if it plays something from `server`, or nothing: the entry may be for a channel that
+    was never deployed, and only share its number and name with another server's. The other
+    servers' recorded channels must be `protected`: those numbers, and channels below
+    `from_ch`, aren't deleted anyway, so they aren't looked at. Raises ChannelEngineError if
+    Tunarr can't be read: the caller must then delete nothing.
+
+    Easy on Tunarr, since one channel's programming can be about 1 MB: nothing more is read
+    when all its media sources are `server`'s type, and otherwise only the channels in
+    question are, one at a time, recorded ones with a tiny read first. `timeout` is for the
+    first request only."""
+    sources = _read_for_wipe(tunarr_url, "/api/media-sources", "the media sources", list, timeout)
+    own = {s.get("id") for s in sources if s.get("type") == server}
+    if len(own) == len(sources):
+        return []
+    keep = []
+    for ch in _read_for_wipe(tunarr_url, "/api/channels", "the channel list", list):
+        number, name = ch.get("number", 0), ch.get("name")
+        if (from_ch is not None and number < from_ch) or number in protected:
+            continue
+        is_recorded = any(r.get("number") == number and same_channel_name(r.get("name"), name)
+                          for r in recorded)
+        if is_recorded and _starts_with_own(tunarr_url, ch["id"], own):
+            continue
+        what = f"channel #{number} {name}"
+        programming = _read_for_wipe(
+            tunarr_url, f"/api/channels/{ch['id']}/programming", what, dict)
+        if not (isinstance(programming.get("programs"), dict)
+                and isinstance(programming.get("lineup"), list)):
+            raise ChannelEngineError(f"Could not make out what {what} plays in Tunarr")
+        if _plays_from_elsewhere(programming, own) and not (
+                is_recorded and _plays_own(programming, own)):
+            keep.append({"number": number, "name": name})
+    return keep
+
+
+def unrecorded_note(keep):
+    """The line that tells the user which channels unrecorded_to_keep kept."""
+    return (f"Keeping {len(keep)} channel(s) that play from another media server, though "
+            f"channels.json doesn't say so: " + ", ".join(f"#{c['number']} {c['name']}" for c in keep))
+
+
+def unrecorded_numbers(tunarr_url, server, recorded, start, protected=()):
+    """For numbering new channels from `start` up: (the numbers unrecorded_to_keep keeps, a
+    line to show or None). Building a lineup works without Tunarr, so a failed read is only
+    a warning here; the deploy looks again and stops if it can't."""
+    if not tunarr_url:
+        return set(), None
+    try:
+        keep = unrecorded_to_keep(tunarr_url, server, recorded, start, protected, timeout=10)
+    except ChannelEngineError as e:
+        return set(), f"WARNING: {e}. New channels may get a number one of those has."
+    return numbers_in_use(keep), unrecorded_note(keep) if keep else None
+
+
 def build_index_for_server(tunarr_url, server, cfg=None):
     """build_library_index for the channels of ONE server (see channel_server).
 

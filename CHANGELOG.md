@@ -21,6 +21,10 @@ All notable changes to Programmarr are documented here. This project follows
   library, so a title on both servers can't borrow the other server's copy, and each run
   (export → build → deploy) is for one server. An Add/Edit deploy never changes or deletes the
   other server's channels, and the Planner remembers picks per server.
+- **The CLI can share the web app's channels** (#36). `programmarr.py` is now in the Docker
+  image (`docker exec -it programmarr python /app/programmarr.py`), and it uses the folder
+  `PROGRAMMARR_DATA` names for all its files. Without that setting it uses its own folder, as
+  before. Records kept in two folders aren't merged.
 
 ### Fixed
 
@@ -61,6 +65,18 @@ All notable changes to Programmarr are documented here. This project follows
   channels, including an LLM channel on a kept number, are numbered around them). So do
   `generate_no_ai.py` and `generate_from_collections.py` run on their own. A Plex-only setup
   sees no difference.
+- **A wipe keeps channels of other servers that aren't in `channels.json`** (#36). Nuke and the
+  CLI's "Wipe all" / "Preserve below" look at what such a channel plays in Tunarr. If any of it
+  is from a server other than the one you're building for (Emby and local files included), the
+  channel is kept, named, and its number isn't reused. So is a channel where Tunarr counts
+  programs it can't place. A channel whose source was deleted in Tunarr counts as empty, since
+  Tunarr turns its programs into blank time, and is wiped as before. If a channel is listed in
+  `channels.json` for the server you're building for but plays only from others, it's kept too.
+  If Tunarr can't be read to check, the deploy stops before wiping anything. When every source
+  in Tunarr is of the type you're building for, nothing changes.
+- **The CLI checks again after you confirm a deploy** (#36). If the channels to keep or
+  `channels.json` changed since the dry run, for example by a web deploy, it stops without
+  deploying.
 - **An unreadable `channels.json` stops a deploy** (#36). If `channels.json` exists but can't
   be read, a Nuke, the deploy dry-run, the deploy preview and the CLI's build and deploy steps
   stop with a clear message to fix or remove the file, rather than guessing which channels to

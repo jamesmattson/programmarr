@@ -7,7 +7,7 @@ import xml.etree.ElementTree as ET
 from datetime import datetime
 from pathlib import Path
 
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 import sys
@@ -270,6 +270,18 @@ def tunarr_channels():
             return json.loads(r.read())
     except Exception:
         return []
+
+
+@router.get("/tunarr/source-types")
+def tunarr_source_types():
+    """The type of each media source in Tunarr (["plex", "jellyfin"]), for the Nuke card."""
+    cfg = load_config()
+    channel_engine.set_tunarr_auth_from_config(cfg)
+    url = cfg.get("tunarr_url", "").rstrip("/")
+    sources = channel_engine.api(url, "GET", "/api/media-sources", timeout=10) if url else None
+    if not isinstance(sources, list):
+        raise HTTPException(502, "Could not read the media sources from Tunarr")
+    return [s.get("type") for s in sources]
 
 
 def _parse_xmltv_time(s: str) -> str:

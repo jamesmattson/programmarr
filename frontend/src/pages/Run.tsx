@@ -184,9 +184,13 @@ function SetupStep({ setup, onChange, onDone, onNuke }: {
   // server's channels (a Nuke keeps those). Otherwise today's text, unchanged.
   const [serverInfo, setServerInfo] = useState<{ both: boolean; run: string; kept: number[] }>({ both: false, run: 'plex', kept: [] });
   const [tunarrChannels, setTunarrChannels] = useState<{ number: number; name: string }[]>([]);
+  const [recorded, setRecorded] = useState<Set<string>>(new Set());   // channelKey of channels.json's channels
+  const [sourceTypes, setSourceTypes] = useState<string[] | null>(null);   // null = couldn't be read
   const [checkedNums, setCheckedNums] = useState<Set<number>>(new Set());
   const [loading, setLoading] = useState(true);
   const [advancedOpen, setAdvancedOpen] = useState(false);
+
+  const channelKey = (c: { number: number; name: string }) => `${c.number} ${(c.name ?? '').trim().toLowerCase()}`;
 
   // Edit mode: start = highest kept channel + 1 (no rounding).
   // Nuke mode: start = 1.
@@ -201,6 +205,8 @@ function SetupStep({ setup, onChange, onDone, onNuke }: {
         setHasTmdb(s.has_tmdb);
         setServerInfo({ both: (s.servers ?? []).length > 1, run: s.run_server ?? 'plex', kept: s.kept_channel_numbers ?? [] });
       }).catch(() => {}),
+      api.getChannels().then(f => setRecorded(new Set((f.channels ?? []).map(channelKey)))).catch(() => {}),
+      api.getTunarrSourceTypes().then(setSourceTypes).catch(() => {}),
       api.getTunarrChannels().then(chs => {
         const sorted = [...chs].sort((a, b) => a.number - b.number);
         setTunarrChannels(sorted);
@@ -248,6 +254,14 @@ function SetupStep({ setup, onChange, onDone, onNuke }: {
   const keptSet = new Set(serverInfo.kept);
   const keptCount = tunarrChannels.filter(c => keptSet.has(c.number)).length;
   const wipedCount = tunarrChannels.length - keptCount;
+  // If Tunarr has other servers' sources, a Nuke also keeps channels that play from one though
+  // no record says so. Finding out which means reading each one from Tunarr, so that waits
+  // for the deploy preview; here we only avoid claiming they will be wiped.
+  const upTo = sourceTypes === null || sourceTypes.some(t => t !== serverInfo.run);
+  const unrecordedCount = !upTo ? 0 : tunarrChannels.filter(c => !keptSet.has(c.number) && !recorded.has(channelKey(c))).length;
+  const unrecordedNote = unrecordedCount > 0
+    ? ` Programmarr has no record of ${unrecordedCount} of them: any that play from a server other than ${runName} are kept.`
+    : '';
 
   return (
     <Stack gap="lg">
@@ -383,8 +397,8 @@ function SetupStep({ setup, onChange, onDone, onNuke }: {
           <Text fw={700} mb="sm">Existing Tunarr channels</Text>
           <Text size="sm" c="dimmed">
             {nameServers
-              ? <>{wipedCount} existing channel{wipedCount !== 1 ? 's' : ''} will be wiped and rebuilt from scratch.{keptCount > 0 && <> Your {keptCount} {keptName} channel{keptCount !== 1 ? 's are' : ' is'} kept.</>}</>
-              : <>All {tunarrChannels.length} existing channel{tunarrChannels.length !== 1 ? 's' : ''} will be wiped and rebuilt from scratch.</>}
+              ? <>{upTo && 'Up to '}{wipedCount} existing channel{wipedCount !== 1 ? 's' : ''} will be wiped and rebuilt from scratch.{unrecordedNote}{keptCount > 0 && <> Your {keptCount} {keptName} channel{keptCount !== 1 ? 's are' : ' is'} kept.</>}</>
+              : <>{upTo ? 'Up to' : 'All'} {tunarrChannels.length} existing channel{tunarrChannels.length !== 1 ? 's' : ''} will be wiped and rebuilt from scratch.{unrecordedNote}</>}
           </Text>
         </Card>
       )}

@@ -30,6 +30,7 @@ export const api = {
   updateCheck: (current: string) =>
     req<UpdateInfo>(`/update-check?current=${encodeURIComponent(current)}`),
   getTunarrChannels: () => req<TunarrChannel[]>('/tunarr/channels'),
+  getTunarrSourceTypes: () => req<string[]>('/tunarr/source-types'),
   getGuide: () => req<Guide>('/guide'),
   getFillerLists: () => req<FillerList[]>('/tunarr/filler-lists'),
 

@@ -21,6 +21,15 @@ RED    = "\033[31m"
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 
+
+def data_dir():
+    """Where config.json, channels.json and every other data file live: the folder
+    PROGRAMMARR_DATA names (the web app's setting, so both share one record), else the
+    folder this script is in."""
+    folder = os.environ.get("PROGRAMMARR_DATA")
+    return os.path.abspath(folder) if folder else SCRIPT_DIR
+
+
 # The media server this session's runs are for (--server); None = each script's default
 # (export: Jellyfin when it's the only server set up, else Plex; later steps: whatever
 # the export read).
@@ -34,7 +43,7 @@ def server_args():
 def session_server():
     """The server this run is for: --server, else the server the export read
     (export_summary.json), else Plex."""
-    return SERVER or channel_engine.export_server(SCRIPT_DIR) or "plex"
+    return SERVER or channel_engine.export_server(data_dir()) or "plex"
 
 
 def tag_for_run(channels):
@@ -45,7 +54,8 @@ def tag_for_run(channels):
 
 
 def run(cmd):
-    return subprocess.run([sys.executable] + cmd, cwd=SCRIPT_DIR)
+    return subprocess.run([sys.executable, os.path.join(SCRIPT_DIR, cmd[0]), *cmd[1:]],
+                          cwd=data_dir())
 
 
 LOGO = BOLD + CYAN + r"""
@@ -117,7 +127,7 @@ def setup_config():
     if tmdb_key:
         config["tmdb_api_key"] = tmdb_key
 
-    config_path = os.path.join(SCRIPT_DIR, "config.json")
+    config_path = os.path.join(data_dir(), "config.json")
     with open(config_path, "w", encoding="utf-8") as f:
         json.dump(config, f, indent=4)
 
@@ -128,7 +138,7 @@ def setup_config():
 # ── Shared steps ──────────────────────────────────────────────────────────────
 
 def load_config():
-    path = os.path.join(SCRIPT_DIR, "config.json")
+    path = os.path.join(data_dir(), "config.json")
     try:
         with open(path, encoding="utf-8") as f:
             return json.load(f)
@@ -148,7 +158,7 @@ def fetch_tunarr_channels():
 
 
 def load_channels_json():
-    path = os.path.join(SCRIPT_DIR, "channels.json")
+    path = os.path.join(data_dir(), "channels.json")
     if not os.path.exists(path):
         return None
     try:
@@ -169,7 +179,7 @@ CLI_DEPLOY_FILE = "channels.cli_deploy.json"
 
 
 def _record_path():
-    return os.path.join(SCRIPT_DIR, "channels.json")
+    return os.path.join(data_dir(), "channels.json")
 
 
 def read_saved_channels():
@@ -212,7 +222,7 @@ def restore_kept_channels(kept):
     """Put the other server's channels back into channels.json after the LLM output was
     saved over it: LLM channels on a kept number move to the next free number. A kept
     channel that is still in the file (it wasn't fully replaced) is not doubled."""
-    path = os.path.join(SCRIPT_DIR, "channels.json")
+    path = os.path.join(data_dir(), "channels.json")
     with open(path, encoding="utf-8") as f:
         data = json.load(f)
     kept_bodies = [_without_tag(ch) for ch in kept]
@@ -231,33 +241,81 @@ def restore_kept_channels(kept):
         warn(f"Channel #{old} moved to #{new} (#{old} belongs to a kept channel).")
 
 
-def keep_args_for(server):
-    """Extra create.py args so a deploy for `server` keeps every other server's channel:
+def find_unrecorded(server, recorded, from_ch=None, protected=()):
+    """channel_engine.unrecorded_to_keep for this run, or None after printing why when
+    Tunarr can't be read."""
+    cfg = load_config()
+    channel_engine.set_tunarr_auth_from_config(cfg)
+    try:
+        return channel_engine.unrecorded_to_keep(
+            (cfg.get("tunarr_url") or "").rstrip("/"), server, recorded, from_ch, protected)
+    except channel_engine.ChannelEngineError as e:
+        error(f"{e}. Nothing was changed in Tunarr. Try again once it answers.")
+        return None
+
+
+def number_around_unrecorded(server, recorded, kept):
+    """Move this run's channels in channels.json off the numbers of channels only Tunarr
+    knows of that the deploy will keep. `recorded` is the record from before the LLM output
+    replaced it. False (after printing why) when Tunarr can't be read."""
+    unrecorded = find_unrecorded(server, recorded, protected=channel_engine.numbers_in_use(kept))
+    if unrecorded is None:
+        return False
+    if not unrecorded:
+        return True
+    with open(_record_path(), encoding="utf-8") as f:
+        data = json.load(f)
+    own = [ch for ch in data["channels"] if channel_engine.channel_server(ch) == server]
+    moved = channel_engine.renumber_clear_of(own, channel_engine.numbers_in_use(kept + unrecorded))
+    if moved:
+        data["channels"].sort(key=lambda c: c.get("number") or 0)
+        with open(_record_path(), "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2)
+    for old, new in moved:
+        warn(f"Channel #{old} moved to #{new} (#{old} belongs to a kept channel).")
+    return True
+
+
+def keep_args_for(server, from_ch=None, recorded=None, again=False):
+    """Extra create.py args so a deploy for `server` (from channel `from_ch` up) keeps every
+    other server's channel, in channels.json or not (channel_engine.unrecorded_to_keep):
     deploy only this server's channels (from a temp file) and --protect the others'
     numbers. [] when there is nothing to keep; None (after printing why) when
-    channels.json or the sidecar can't be read, or one of this run's channels sits on a
-    number a kept channel holds (create.py would then put two channels there)."""
+    channels.json, the sidecar or Tunarr can't be read, or one of this run's channels sits
+    on a number a kept channel holds (create.py would then put two channels there).
+    `recorded` is what channels.json held before this run rewrote it (default: what it holds
+    now). Its channels may be wiped even if they play from other servers too; one that only
+    the new lineup names may not. `again`: don't repeat what is kept."""
     kept = kept_for(server)
     if kept is None:
         return None
-    if not kept:
-        return []
     saved = channel_engine.read_channel_record(_record_path())
-    own = [ch for ch in saved if channel_engine.channel_server(ch) == server]
     held = channel_engine.numbers_in_use(kept)
+    recorded = saved if recorded is None else recorded
+    unrecorded = find_unrecorded(
+        server, recorded + channel_engine.read_kept_sidecar(_record_path()), from_ch, held)
+    if unrecorded is None:
+        return None
+    if unrecorded and not again:
+        print(f"\n{channel_engine.unrecorded_note(unrecorded)}")
+    held |= channel_engine.numbers_in_use(unrecorded)
+    if not held:
+        return []
+    own = [ch for ch in saved if channel_engine.channel_server(ch) == server]
     clash = [ch for ch in own if ch.get("number") in held]
     if clash:
         listed = ", ".join(f"#{ch.get('number')} {ch.get('name', '')}".strip() for ch in clash)
-        error(f"These channels are on numbers your {server_label(kept)} channels keep: "
+        whose = f"your {server_label(kept)}" if kept else "another media server's"
+        error(f"These channels are on numbers {whose} channels keep: "
               f"{listed}. Give them other numbers in channels.json, then deploy again.")
         return None
     with open(_record_path(), encoding="utf-8") as f:
         form, data, _bad = channel_engine.parse_channel_text(f.read())
     out = ({**data, "channels": own} if form == "json" and isinstance(data, dict)
            else {"channels": own, "orphaned": [], "suggested_channels": []})
-    with open(os.path.join(SCRIPT_DIR, CLI_DEPLOY_FILE), "w", encoding="utf-8") as f:
+    with open(os.path.join(data_dir(), CLI_DEPLOY_FILE), "w", encoding="utf-8") as f:
         json.dump(out, f, indent=2, ensure_ascii=False)
-    nums = ",".join(str(n) for n in sorted(channel_engine.numbers_in_use(kept)))
+    nums = ",".join(str(n) for n in sorted(held))
     return ["--json", CLI_DEPLOY_FILE, "--protect", nums]
 
 
@@ -341,25 +399,49 @@ def confirm_deploy_scope(server=None):
     return []
 
 
-def probe_and_deploy(extra_args=None, server=None):
+def _from_number(args):
+    try:
+        return int(args[args.index("--from") + 1])
+    except (ValueError, IndexError):
+        return None
+
+
+def probe_and_deploy(extra_args=None, server=None, recorded=None):
     """Run probe, print output, ask confirmation, deploy if yes.
     Returns True if it finished and there are new channels, even if others failed.
-    With `server`, the other server's channels are kept (keep_args_for)."""
+    With `server`, the other server's channels are kept (keep_args_for). That is looked up
+    again once the user says yes: a web deploy may have run while the question waited. If
+    the answer or channels.json is different by then, nothing is deployed."""
     extra = list(extra_args or [])
+    recheck = None
     if server is not None:
-        keep = keep_args_for(server)
-        if keep is None:
+        def plan(again=False):
+            keep = keep_args_for(server, _from_number(extra_args or []), recorded, again)
+            if not os.path.exists(_record_path()):
+                return keep, None
+            with open(_record_path(), "rb") as f:
+                return keep, f.read()
+
+        shown = plan()
+        if shown[0] is None:
             return False
-        extra += keep
+        extra += shown[0]
+
+        def recheck():
+            now = plan(again=True)
+            if now[0] is not None and now != shown:
+                error("The channels in Tunarr or channels.json changed since the dry run "
+                      "above, so nothing was deployed. Run this again.")
+            return now == shown
     try:
-        return _probe_and_deploy(extra)
+        return _probe_and_deploy(extra, recheck)
     finally:
-        temp = os.path.join(SCRIPT_DIR, CLI_DEPLOY_FILE)
+        temp = os.path.join(data_dir(), CLI_DEPLOY_FILE)
         if os.path.exists(temp):
             os.remove(temp)
 
 
-def _probe_and_deploy(extra):
+def _probe_and_deploy(extra, recheck=None):
     step("Running probe (dry run)...")
     result = run(["create.py", "--probe"] + extra)
     if result.returncode != 0:
@@ -369,6 +451,8 @@ def _probe_and_deploy(extra):
     print()
     if not ask_yn("Deploy to Tunarr?", default="n"):
         warn("Deploy cancelled.")
+        return False
+    if recheck and not recheck():
         return False
 
     step("Deploying channels...")
@@ -455,7 +539,7 @@ delete the Tunarr DVR in Plex and re-add it — Plex will re-import all channels
 def generate_prompt():
     """Build prompt_for_llm.md from PROMPT.md, injecting user preferences if provided."""
     prompt_path = os.path.join(SCRIPT_DIR, "PROMPT.md")
-    out_path = os.path.join(SCRIPT_DIR, "prompt_for_llm.md")
+    out_path = os.path.join(data_dir(), "prompt_for_llm.md")
 
     with open(prompt_path, encoding="utf-8") as f:
         base = f.read()
@@ -513,12 +597,13 @@ def workflow_ai():
         return
     if kept:
         channel_engine.park_kept_channels(_record_path(), kept)
+    saved = saved + channel_engine.read_kept_sidecar(_record_path())
 
     print()
     generated_path = generate_prompt()
 
-    csv_path      = os.path.join(SCRIPT_DIR, "plex_library.csv")
-    channels_path = os.path.join(SCRIPT_DIR, "channels.json")
+    csv_path      = os.path.join(data_dir(), "plex_library.csv")
+    channels_path = os.path.join(data_dir(), "channels.json")
 
     print(f"""
 {BOLD}Manual step - paste into your LLM{RESET}
@@ -540,6 +625,9 @@ def workflow_ai():
   4. Save the output (one channel per line) as:
      {CYAN}{channels_path}{RESET}
 """)
+    if data_dir() == "/data":
+        print("  (Running in Docker: /data is the folder you mounted there, ./data in the "
+              "README's example.)\n")
 
     input(f"{BOLD}Press Enter when channels.json is ready...{RESET}")
 
@@ -551,11 +639,13 @@ def workflow_ai():
         return
     if kept:
         restore_kept_channels(kept)
+    if not number_around_unrecorded(server, saved, kept):
+        return
 
     offer_collections_pipeline(server)
 
     scope = confirm_deploy_scope(server)
-    if probe_and_deploy(extra_args=scope, server=server):
+    if probe_and_deploy(extra_args=scope, server=server, recorded=saved):
         offer_images_pipeline()
         offer_plex_sync()
 
@@ -563,7 +653,8 @@ def workflow_ai():
 def workflow_no_ai():
     header("No-AI Path")
 
-    if read_saved_channels() is None:
+    saved = read_saved_channels()
+    if saved is None:
         return
 
     step("Exporting Plex library...")
@@ -582,7 +673,7 @@ def workflow_no_ai():
     offer_collections_pipeline(server)
 
     scope = confirm_deploy_scope(server)
-    if probe_and_deploy(extra_args=scope, server=server):
+    if probe_and_deploy(extra_args=scope, server=server, recorded=saved):
         offer_images_pipeline()
         offer_plex_sync()
 
@@ -624,7 +715,8 @@ def workflow_collections():
         return
 
     # Collection channels are Plex channels: this is a Plex run, whatever --server says.
-    if probe_and_deploy(extra_args=["--from", base], server="plex"):
+    saved = data["channels"] if data and "channels" in data else []
+    if probe_and_deploy(extra_args=["--from", base], server="plex", recorded=saved):
         offer_images_pipeline()
         offer_plex_sync()
 
@@ -685,7 +777,11 @@ def main():
                         help="Media server this session's channels play from (default: "
                              "Jellyfin when it's the only server set up, else Plex).")
     SERVER = parser.parse_known_args()[0].server
-    config_path = os.path.join(SCRIPT_DIR, "config.json")
+    if not os.path.isdir(data_dir()):
+        error(f"PROGRAMMARR_DATA is {data_dir()}, which isn't a folder. Point it at your "
+              f"Programmarr data folder.")
+        sys.exit(1)
+    config_path = os.path.join(data_dir(), "config.json")
     if not os.path.exists(config_path):
         setup_config()
     main_menu()

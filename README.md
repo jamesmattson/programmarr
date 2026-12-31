@@ -285,19 +285,29 @@ channels — in the web app or the CLI — never changes or deletes the other's,
 numbered around them, and **Nuke** / "Wipe all" wipes only the server you're building for.
 
 - **Both servers set up:** the web app builds **Plex** channels. Build Jellyfin channels from
-  the CLI: `python programmarr.py --server jellyfin` (or `--server jellyfin` on `export.py`
-  and `generate_no_ai.py`).
+  the CLI inside the container, so it shares the web app's `channels.json`:
+
+  ```bash
+  docker exec -it programmarr python /app/programmarr.py --server jellyfin
+  ```
+
+  It reads and writes `/data`, which is `./data` on your computer. To run the CLI outside
+  Docker, set `PROGRAMMARR_DATA` to that same folder first (see
+  [`docs/cli.md`](docs/cli.md)).
+- **Don't run a CLI deploy and a web deploy at the same time.** Neither can see the other
+  running.
 - **Only Jellyfin set up:** the web app stops at its first-run setup, because that asks for
-  Plex. Use the CLI instead with a hand-edited `config.json` (`tunarr_url`, `jellyfin_url`,
+  Plex. Use the CLI the same way, with a hand-edited `config.json` (`tunarr_url`, `jellyfin_url`,
   `jellyfin_api_key`); runs are for Jellyfin automatically. Skip the CLI's Plex DVR sync step.
 - Plex collections can't become Jellyfin channels yet.
 - Running `create.py` directly skips all of this: it deploys exactly the file you give it,
   both servers' channels included, and its wipe doesn't spare the other server's channels.
   Use `programmarr.py` (or the web app) to keep them.
-- **Deploy after generating.** The CLI rewrites `channels.json` when it generates, before it
-  deploys. If you generate channels for one server and then skip the deploy, that server's
-  older channels drop out of `channels.json` while still in Tunarr, and a later "Wipe all" for
-  the other server can delete them. Deploy each run you generate before switching servers.
+- **Channels that aren't in `channels.json`** (made by hand, or by a CLI that kept its own
+  separate folder) are safe too: a wipe keeps every one that plays from a server other than
+  the one you're building for, Emby and local files included, and tells you which. They stay
+  "Not managed by Programmarr". One that plays only from the server you're building for is
+  wiped. If Tunarr can't be read to check, the deploy stops before wiping anything.
 
 ### Channel Numbering
 
@@ -318,7 +328,8 @@ Any channel can play commercials in the gaps between shows. In Tunarr, create a 
 ## CLI (advanced)
 
 If you prefer the terminal, everything the web app does is available from the command line — no
-Docker, no extra server. The Python scripts have zero dependencies beyond the standard library.
+Docker, no extra server. (Already using the Docker app? Run the CLI in it, so both share one
+record: `docker exec -it programmarr python /app/programmarr.py`.) The Python scripts have zero dependencies beyond the standard library.
 
 ```bash
 python programmarr.py

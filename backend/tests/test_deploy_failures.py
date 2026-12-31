@@ -14,6 +14,7 @@ import channel_engine
 import scheduler
 from create import EXIT_PARTIAL
 from plex_world import TUNARR_URL, World, programming_payload
+from test_channel_server_resolve import PLEX, FakeTunarr
 
 
 def _ch(number, name, *content, **extra):
@@ -903,6 +904,7 @@ def test_cli_offers_art_and_sync_after_a_partial_deploy(tmp_path, monkeypatch, c
     monkeypatch.setattr(programmarr, "fetch_tunarr_channels", lambda: None)
     monkeypatch.setattr(programmarr, "ask_yn", lambda *a, **k: True)
     monkeypatch.setattr("builtins.input", lambda *a: "")
+    monkeypatch.setattr(channel_engine, "api", FakeTunarr([PLEX]).api)
     getattr(programmarr, workflow)()
     after = ran[len(ran) - ran[::-1].index("create.py"):]
     assert after == (["fetch_images.py", "sync_plex.py"] if carries_on else [])

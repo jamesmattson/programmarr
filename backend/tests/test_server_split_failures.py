@@ -13,6 +13,7 @@ import pytest
 import channel_engine
 from create import EXIT_PARTIAL
 from plex_world import PlexServer, World
+from test_channel_server_resolve import JELLY, PLEX, FakeTunarr
 from test_deploy_failures import _ch, _die_at, _names, _numbers, _surgical_done, lock  # noqa: F401 (fixture)
 
 PLANNER = {"plex": "planner_state.json", "jellyfin": "planner_state.jellyfin.json"}
@@ -561,6 +562,7 @@ def test_cli_deploy_next_to_another_servers_channels(tmp_path, monkeypatch, code
     monkeypatch.setattr(programmarr, "SCRIPT_DIR", str(tmp_path))
     monkeypatch.setattr(programmarr, "run", fake_run)
     monkeypatch.setattr(programmarr, "ask_yn", lambda *a, **k: True)
+    monkeypatch.setattr(channel_engine, "api", FakeTunarr([PLEX, JELLY]).api)
     assert programmarr.probe_and_deploy(server="plex") is carries_on
     assert ran[1] == ["create.py", "--json", programmarr.CLI_DEPLOY_FILE, "--protect", "5"]
     assert not temp.exists()
