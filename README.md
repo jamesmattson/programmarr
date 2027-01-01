@@ -21,11 +21,11 @@ Channels can also be **self-maintaining**: mark one "live" and Programmarr re-ch
 
 **Requires:** [Tunarr](https://github.com/chrisbenincasa/tunarr) **1.x or 2026.x** + **Plex**
 
-> **Plex only.** Programmarr reads your library metadata from the Plex API, so it needs a
-> Plex-backed source in Tunarr. Jellyfin and Emby aren't supported yet — if a Tunarr has no
-> Plex source, Programmarr will tell you so rather than failing mysteriously.
-> Interested in Jellyfin support? Say so on
-> [the tracking issue](https://github.com/jamesmattson/programmarr/issues/36) — demand decides priority.
+> **Plex first; Jellyfin early.** Programmarr is built around Plex. **Jellyfin** works too if
+> your Jellyfin server is a media source in Tunarr: until a settings screen ships, add
+> `jellyfin_url` and `jellyfin_api_key` to `config.json` by hand (see
+> [Advanced Configuration](#advanced-configuration)). Emby isn't supported yet. Follow
+> [the tracking issue](https://github.com/jamesmattson/programmarr/issues/36) for progress.
 
 ---
 
@@ -275,6 +275,44 @@ These optional keys can be added directly to `config.json` (they're not in the U
 |-----|---------|-------------|
 | `tunarr_channel_group` | `tunarr` | Group/folder all generated channels are assigned to in Tunarr |
 | `tunarr_stream_mode` | `hls` | Streaming mode for generated channels. One of `hls`, `hls_slower`, `mpegts`, `hls_direct`, `hls_direct_v2` |
+| `jellyfin_url`, `jellyfin_api_key` | — | Your Jellyfin server, for building channels from Jellyfin (add both). The key is masked like other secrets; changing the URL drops the saved key |
+
+### Jellyfin
+
+Each channel plays from **one** server, and each run (export → build → deploy) is for one
+server. Plex and Jellyfin channels live side by side: building or deploying one server's
+channels — in the web app or the CLI — never changes or deletes the other's (exceptions
+are listed below), new channels are numbered around them, and **Nuke** / "Wipe all" wipes only
+the server you're building for.
+
+- **Both servers set up:** the web app builds **Plex** channels. Build Jellyfin channels from
+  the CLI inside the container, so it shares the web app's `channels.json`:
+
+  ```bash
+  docker exec -it programmarr python /app/programmarr.py --server jellyfin
+  ```
+
+  It reads and writes `/data`, which is `./data` on your computer. To run the CLI outside
+  Docker, set `PROGRAMMARR_DATA` to that same folder first (see
+  [`docs/cli.md`](docs/cli.md)).
+- **Don't run a CLI deploy and a web deploy at the same time.** Neither can see the other
+  running.
+- **If you build channels in the CLI but don't deploy them, or the deploy stops part way, run it
+  again and let it finish before you use the web app.** Until then, Add/Edit or Save and Apply can
+  mistake another server's channel with the same name and number for the one that was never made,
+  and change or delete it.
+- **Only Jellyfin set up:** the web app stops at its first-run setup, because that asks for
+  Plex. Use the CLI the same way, with a hand-edited `config.json` (`tunarr_url`, `jellyfin_url`,
+  `jellyfin_api_key`); runs are for Jellyfin automatically. Skip the CLI's Plex DVR sync step.
+- Plex collections can't become Jellyfin channels yet.
+- Running `create.py` directly skips all of this: it deploys exactly the file you give it,
+  both servers' channels included, and its wipe doesn't spare the other server's channels.
+  Use `programmarr.py` (or the web app) to keep them.
+- **Channels that aren't in `channels.json`** (made by hand, or by a CLI that kept its own
+  separate folder) are safe too: a wipe keeps every one that plays from a server other than
+  the one you're building for, Emby and local files included, and tells you which. They stay
+  "Not managed by Programmarr". One that plays only from the server you're building for is
+  wiped. If Tunarr can't be read to check, the deploy stops before wiping anything.
 
 ### Channel Numbering
 
@@ -295,7 +333,8 @@ Any channel can play commercials in the gaps between shows. In Tunarr, create a 
 ## CLI (advanced)
 
 If you prefer the terminal, everything the web app does is available from the command line — no
-Docker, no extra server. The Python scripts have zero dependencies beyond the standard library.
+Docker, no extra server. (Already using the Docker app? Run the CLI in it, so both share one
+record: `docker exec -it programmarr python /app/programmarr.py`.) The Python scripts have zero dependencies beyond the standard library.
 
 ```bash
 python programmarr.py

@@ -13,7 +13,7 @@ import {
 } from '@tabler/icons-react';
 import { useEffect, useRef, useState } from 'react';
 import {
-  api, streamPipeline, StreamEvent, PlexCollection, PlexLibrary, CollectionSelection,
+  api, streamPipeline, ConnectionLost, StreamEvent, PlexCollection, PlexLibrary, CollectionSelection,
   LibraryFacets, CandidateSpec, CandidateKind, EntityFacet, GenreDecadeFacet, BlendFacet, ValidateResult,
   FillerList, Commercials, TvMovieGenreFacet, PlannerStateFile, ProgrammingBlock,
   FranchiseCandidate, DeployPreviewResult, ThemeFacet, FailedChannel,
@@ -173,17 +173,26 @@ function ModeCard({ icon, title, desc, active, onClick }: {
   );
 }
 
-function SetupStep({ setup, onChange, onDone, onNuke }: {
+function SetupStep({ setup, server, onServer, onChange, onDone, onNuke }: {
   setup: SetupState;
+  server: string | null;                          // which server this run is for; null = not known
+  onServer: (server: string | null) => void;
   onChange: (patch: Partial<SetupState>) => void;
   onDone: () => void;
   onNuke: () => void;
 }) {
   const [hasTmdb, setHasTmdb] = useState(false);
+  // Nuke wording names the servers when both are set up or channels.json holds another
+  // server's channels (a Nuke keeps those). Otherwise today's text, unchanged.
+  const [serverInfo, setServerInfo] = useState<{ both: boolean; kept: number[] }>({ both: false, kept: [] });
   const [tunarrChannels, setTunarrChannels] = useState<{ number: number; name: string }[]>([]);
+  const [recorded, setRecorded] = useState<Set<string>>(new Set());   // channelKey of channels.json's channels
+  const [sourceTypes, setSourceTypes] = useState<string[] | null>(null);   // null = couldn't be read
   const [checkedNums, setCheckedNums] = useState<Set<number>>(new Set());
   const [loading, setLoading] = useState(true);
   const [advancedOpen, setAdvancedOpen] = useState(false);
+
+  const channelKey = (c: { number: number; name: string }) => `${c.number} ${(c.name ?? '').trim().toLowerCase()}`;
 
   // Edit mode: start = highest kept channel + 1 (no rounding).
   // Nuke mode: start = 1.
@@ -192,9 +201,16 @@ function SetupStep({ setup, onChange, onDone, onNuke }: {
     return Math.max(...checked) + 1;
   }
 
-  useEffect(() => {
+  function load() {
+    setLoading(true);
     Promise.all([
-      api.getConfigStatus().then(s => setHasTmdb(s.has_tmdb)).catch(() => {}),
+      api.getConfigStatus().then(s => {
+        setHasTmdb(s.has_tmdb);
+        setServerInfo({ both: (s.servers ?? []).length > 1, kept: s.kept_channel_numbers ?? [] });
+        onServer(s.run_server ?? null);
+      }).catch(() => onServer(null)),
+      api.getChannels().then(f => setRecorded(new Set((f.channels ?? []).map(channelKey)))).catch(() => {}),
+      api.getTunarrSourceTypes().then(setSourceTypes).catch(() => {}),
       api.getTunarrChannels().then(chs => {
         const sorted = [...chs].sort((a, b) => a.number - b.number);
         setTunarrChannels(sorted);
@@ -205,8 +221,9 @@ function SetupStep({ setup, onChange, onDone, onNuke }: {
         onChange({ mode: defaultMode, protectedNums: [...all], start: calcStart(defaultMode, all) });
       }).catch(() => {}),
     ]).finally(() => setLoading(false));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(load, []);
 
   // If no TMDB key, art can't be on.
   useEffect(() => {
@@ -236,6 +253,30 @@ function SetupStep({ setup, onChange, onDone, onNuke }: {
 
   const checkedCount = checkedNums.size;
   const isEdit = setup.mode === 'edit';
+  const nameServers = serverInfo.both || serverInfo.kept.length > 0;
+  const runName = server === 'jellyfin' ? 'Jellyfin' : 'Plex';
+  const keptName = server === 'jellyfin' ? 'Plex' : 'Jellyfin';
+  const keptSet = new Set(serverInfo.kept);
+  const keptCount = tunarrChannels.filter(c => keptSet.has(c.number)).length;
+  const wipedCount = tunarrChannels.length - keptCount;
+  // If Tunarr has other servers' sources, a Nuke also keeps channels that play from one though
+  // no record says so. Finding out which means reading each one from Tunarr, so that waits
+  // for the deploy preview; here we only avoid claiming they will be wiped.
+  const upTo = sourceTypes === null || sourceTypes.some(t => t !== server);
+  const unrecordedCount = !upTo ? 0 : tunarrChannels.filter(c => !keptSet.has(c.number) && !recorded.has(channelKey(c))).length;
+  const unrecordedNote = unrecordedCount > 0
+    ? ` Programmarr has no record of ${unrecordedCount} of them: any that play from a server other than ${runName} are kept.`
+    : '';
+
+  // Never guess: this server is what gets built, wiped and deployed.
+  if (!loading && server === null) {
+    return (
+      <Alert color="red" variant="light" icon={<IconAlertCircle size={16} />} title="Could not load your setup">
+        Programmarr didn’t say which media server to build for, so you can’t start yet.
+        <Box mt="sm"><Button size="xs" variant="light" color="red" leftSection={<IconRefresh size={13} />} onClick={load}>Try again</Button></Box>
+      </Alert>
+    );
+  }
 
   return (
     <Stack gap="lg">
@@ -247,7 +288,9 @@ function SetupStep({ setup, onChange, onDone, onNuke }: {
             <ModeCard
               icon={<IconX size={22} />}
               title="🧨 Nuke and start over"
-              desc="Wipe all managed channels and build fresh from 1. Your Planner picks are kept."
+              desc={nameServers
+                ? `Wipe all ${runName} channels and build fresh. Your ${keptName} channels and Planner picks are kept.`
+                : 'Wipe all managed channels and build fresh from 1. Your Planner picks are kept.'}
               active={setup.mode === 'nuke'}
               onClick={() => setMode('nuke')}
             />
@@ -368,7 +411,9 @@ function SetupStep({ setup, onChange, onDone, onNuke }: {
         <Card withBorder p="md">
           <Text fw={700} mb="sm">Existing Tunarr channels</Text>
           <Text size="sm" c="dimmed">
-            All {tunarrChannels.length} existing channel{tunarrChannels.length !== 1 ? 's' : ''} will be wiped and rebuilt from scratch.
+            {nameServers
+              ? <>{upTo && 'Up to '}{wipedCount} existing channel{wipedCount !== 1 ? 's' : ''} will be wiped and rebuilt from scratch.{unrecordedNote}{keptCount > 0 && <> Your {keptCount} {keptName} channel{keptCount !== 1 ? 's are' : ' is'} kept.</>}</>
+              : <>{upTo ? 'Up to' : 'All'} {tunarrChannels.length} existing channel{tunarrChannels.length !== 1 ? 's' : ''} will be wiped and rebuilt from scratch.{unrecordedNote}</>}
           </Text>
         </Card>
       )}
@@ -380,7 +425,7 @@ function SetupStep({ setup, onChange, onDone, onNuke }: {
       )}
 
       <Group>
-        <Button color="orange" rightSection={<IconArrowRight size={15} />} onClick={onDone}>
+        <Button color="orange" rightSection={<IconArrowRight size={15} />} onClick={onDone} disabled={loading}>
           {setup.method === 'collections' ? 'Continue to Collections' : 'Continue to Export'}
         </Button>
       </Group>
@@ -390,7 +435,7 @@ function SetupStep({ setup, onChange, onDone, onNuke }: {
 
 // ── Export step ──────────────────────────────────────────────────────────────────
 
-function ExportStep({ onDone }: { onDone: () => void }) {
+function ExportStep({ server, onDone }: { server: string; onDone: () => void }) {
   const [libraries, setLibraries] = useState<PlexLibrary[]>([]);
   const [libSels, setLibSels] = useState<Record<string, boolean>>({});
   const [libLoading, setLibLoading] = useState(true);
@@ -404,10 +449,11 @@ function ExportStep({ onDone }: { onDone: () => void }) {
   const [noCrossref, setNoCrossref] = useState(false);
 
   useEffect(() => {
-    api.getLibraries()
+    api.getLibraries(server)
       .then(libs => { setLibraries(libs); setLibSels(Object.fromEntries(libs.map(l => [l.key, true]))); })
       .catch(err => setLibError(err.message))
       .finally(() => setLibLoading(false));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const movieLibs = libraries.filter(l => l.type === 'movie');
@@ -425,6 +471,7 @@ function ExportStep({ onDone }: { onDone: () => void }) {
       const code = await streamPipeline('/pipeline/export', {}, (ev: StreamEvent) => {
         if (ev.type === 'line') setLines(l => [...l, ev.text]);
       }, {
+        server,
         no_crossref: noCrossref,
         movie_sections: movieSections,
         tv_sections: tvSections,
@@ -802,7 +849,8 @@ function FranchiseCard({ franchise, isSelected, checkedTitles, live, onToggle, o
   );
 }
 
-function PlannerStep({ planner, setPlanner, setup, aiExtras, setAiExtras, onDone }: {
+function PlannerStep({ server, planner, setPlanner, setup, aiExtras, setAiExtras, onDone }: {
+  server: string;
   planner: PlannerState;
   setPlanner: (p: PlannerState | ((prev: PlannerState) => PlannerState)) => void;
   setup: SetupState;
@@ -1004,7 +1052,7 @@ function PlannerStep({ planner, setPlanner, setup, aiExtras, setAiExtras, onDone
 
     Promise.all([
       api.getFacets(),
-      api.getPlannerState().catch(() => null),
+      api.getPlannerState(server).catch(() => null),
       api.getProgrammingBlocks().catch(() => [] as ProgrammingBlock[]),
     ])
       .then(([f, savedState, blocks]) => {
@@ -1087,7 +1135,7 @@ function PlannerStep({ planner, setPlanner, setup, aiExtras, setAiExtras, onDone
       autoUpdate,
     };
     const timer = setTimeout(() => {
-      api.savePlannerState(stateToSave).catch(() => {});
+      api.savePlannerState(stateToSave, server).catch(() => {});
     }, 500);
     return () => clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1186,7 +1234,7 @@ function PlannerStep({ planner, setPlanner, setup, aiExtras, setAiExtras, onDone
       const commercials: Commercials | undefined = commEnabled && commListId
         ? { filler_list_id: commListId, filler_list_name: fillerLists.find(f => f.id === commListId)?.name, pad_minutes: Number(commPad) }
         : undefined;
-      const r = await api.composeChannels(exactSpecs, setup.start, { live: autoUpdate, commercials });
+      const r = await api.composeChannels(exactSpecs, setup.start, server, { live: autoUpdate, commercials });
       if (r.skipped.length) notifications.show({ message: `${r.skipped.length} candidate(s) skipped — no matching titles`, color: 'yellow' });
       const extras = [commercials && 'commercials', autoUpdate && 'auto-update'].filter(Boolean).join(' + ');
       notifications.show({ message: `${r.count} channels built${extras ? ` (${extras})` : ''}`, color: 'green', icon: <IconCheck size={14} /> });
@@ -1203,7 +1251,7 @@ function PlannerStep({ planner, setPlanner, setup, aiExtras, setAiExtras, onDone
         commPad,
         autoUpdate,
       };
-      api.savePlannerState(stateToSave).catch(() => {});
+      api.savePlannerState(stateToSave, server).catch(() => {});
 
       onDone();
     } catch (e: any) {
@@ -1223,7 +1271,7 @@ function PlannerStep({ planner, setPlanner, setup, aiExtras, setAiExtras, onDone
     setCommListId(null);
     setCommPad('5');
     setAutoUpdate(false);
-    api.deletePlannerState().catch(() => {});
+    api.deletePlannerState(server).catch(() => {});
     restoredRef.current = false;
     setTimeout(() => { restoredRef.current = true; }, 0);
     closeReset();
@@ -1783,13 +1831,14 @@ function curatePoolDescription(spec: CandidateSpec): string {
 
 // ── AI Extras — discover additional channels, merged on top ──────────────────────
 
-function DiscoverStep({ discover, curatePools, onDone }: { discover: boolean; curatePools: string[]; onDone: () => void }) {
+function DiscoverStep({ server, discover, curatePools, onDone }: { server: string; discover: boolean; curatePools: string[]; onDone: () => void }) {
   const [prompt, setPrompt] = useState('');
   const [csvInfo, setCsvInfo] = useState<any>(null);
   const [existingCount, setExistingCount] = useState(0);
   const [pasteText, setPasteText] = useState('');
   const [validating, setValidating] = useState(false);
   const [result, setResult] = useState<ValidateResult | null>(null);
+  const [refused, setRefused] = useState<string | null>(null);
 
   useEffect(() => {
     api.getCsvInfo().then(setCsvInfo).catch(() => {});
@@ -1800,12 +1849,15 @@ function DiscoverStep({ discover, curatePools, onDone }: { discover: boolean; cu
   async function copyPrompt() {
     await copyText(prompt, 'Prompt copied');
   }
+  async function merge(send: () => Promise<ValidateResult>) {
+    setValidating(true); setRefused(null);
+    try { setResult(await send()); } catch (e: any) { setResult(null); setRefused(e.message); } finally { setValidating(false); }
+  }
   async function validatePaste() {
-    if (!pasteText.trim()) return;
-    setValidating(true); setResult(await api.validateText(pasteText, true)); setValidating(false);
+    if (pasteText.trim()) await merge(() => api.validateText(pasteText, true, server));
   }
   async function handleFileDrop(files: File[]) {
-    setValidating(true); setResult(await api.validateFile(files[0], true)); setValidating(false);
+    await merge(() => api.validateFile(files[0], true, server));
   }
 
   function Step({ n, children }: { n: number; children: React.ReactNode }) {
@@ -1878,6 +1930,7 @@ function DiscoverStep({ discover, curatePools, onDone }: { discover: boolean; cu
                   maxFiles={1} loading={validating} styles={{ root: { borderColor: 'var(--border-subtle)' } }}>
                   <Group justify="center" gap="sm" py="sm"><IconUpload size={18} color="var(--mantine-color-dimmed)" /><Text size="sm" c="dimmed">Drop the saved .json / .jsonl file here</Text></Group>
                 </Dropzone>
+                {refused && <Alert color="red" icon={<IconX size={16} />} variant="light">Not merged — {refused}</Alert>}
                 {result && !result.ok && <Alert color="red" icon={<IconX size={16} />} variant="light">Invalid — {result.error}</Alert>}
                 {pasteText && !result && <Button color="grape" onClick={validatePaste} loading={validating} style={{ alignSelf: 'flex-start' }}>Merge channels</Button>}
               </Stack>
@@ -1908,7 +1961,7 @@ function DiscoverStep({ discover, curatePools, onDone }: { discover: boolean; cu
 
 type CollectionSel = { id: string; name: string; channel_number: number; include: boolean };
 
-function CollectionsStep({ start, onDone }: { start: number; onDone: () => void }) {
+function CollectionsStep({ server, start, onDone }: { server: string; start: number; onDone: () => void }) {
   const [collections, setCollections] = useState<PlexCollection[]>([]);
   const [selections, setSelections] = useState<CollectionSel[]>([]);
   const [loading, setLoading] = useState(true);
@@ -1920,7 +1973,7 @@ function CollectionsStep({ start, onDone }: { start: number; onDone: () => void 
       // Read the in-progress DRAFT (compose + AI extras), not the deployed /channels —
       // otherwise the base lands above the stale deployed max and apply_collections
       // clobbers the AI channels that were merged in above it.
-      api.getDraft().catch(() => ({ channels: [] as { number: number }[] })),
+      api.getDraft(server).catch(() => ({ channels: [] as { number: number }[] })),
       api.getCollections(),
     ])
       .then(([chFile, cols]) => {
@@ -1946,8 +1999,9 @@ function CollectionsStep({ start, onDone }: { start: number; onDone: () => void 
     setApplying(true);
     try {
       const payload: CollectionSelection[] = selections.map(s => ({ name: s.name, channel_number: s.channel_number, include: s.include }));
-      const r = await api.applyCollections(payload);
-      notifications.show({ message: `${r.added} collection${r.added !== 1 ? 's' : ''} added`, color: 'green', icon: <IconCheck size={14} /> });
+      const r = await api.applyCollections(payload, server);
+      const replaced = r.replaced ? `. This replaces the ${r.replaced} lineup that was waiting to be deployed.` : '';
+      notifications.show({ message: `${r.added} collection${r.added !== 1 ? 's' : ''} added${replaced}`, color: 'green', icon: <IconCheck size={14} /> });
       onDone();
     } catch (e: any) { setError(e.message); } finally { setApplying(false); }
   }
@@ -2015,7 +2069,20 @@ function parseProbeChannels(lines: string[]): ChannelSel[] {
 
 type CascadeStatus = 'pending' | 'running' | 'ok' | 'warn' | 'skip';
 
-function DeployStep({ setup }: { setup: SetupState }) {
+// streamPipeline, but a request that fails ends like a failed run, with the reason as its
+// last line: the page must never wait for a stream that isn't coming. LOST = the connection
+// dropped, so what it started may still be running.
+const LOST = -2;
+async function streamOrFail(...args: Parameters<typeof streamPipeline>): Promise<number> {
+  try {
+    return await streamPipeline(...args);
+  } catch (e: any) {
+    args[2]({ type: 'line', text: `! ${e?.message ?? 'Request failed'}` });
+    return e instanceof ConnectionLost ? LOST : -1;
+  }
+}
+
+function DeployStep({ server, setup }: { server: string; setup: SetupState }) {
   const [probeLines, setProbeLines] = useState<string[]>([]);
   const [probeDone, setProbeDone] = useState(false);
   const [probeOk, setProbeOk] = useState(false);
@@ -2025,6 +2092,7 @@ function DeployStep({ setup }: { setup: SetupState }) {
   const [phase, setPhase] = useState<'idle' | 'deploying' | 'art' | 'sync' | 'done'>('idle');
   const [deployLines, setDeployLines] = useState<string[]>([]);
   const [deployOk, setDeployOk] = useState(false);
+  const [deployLost, setDeployLost] = useState(false);
   // Set when the deploy finished but these channels failed: art and sync still ran.
   const [failedChannels, setFailedChannels] = useState<FailedChannel[] | null>(null);
   const [artLines, setArtLines] = useState<string[]>([]);
@@ -2058,7 +2126,7 @@ function DeployStep({ setup }: { setup: SetupState }) {
     setPreviewConfirmed(false);
     setPreviewExpanded({});
     try {
-      const result = await api.deployPreview(isEditMode ? 'edit' : 'nuke');
+      const result = await api.deployPreview(isEditMode ? 'edit' : 'nuke', server);
       setPreview(result);
     } catch (e: any) {
       setPreviewError(e?.message ?? 'Failed to load preview');
@@ -2070,8 +2138,9 @@ function DeployStep({ setup }: { setup: SetupState }) {
   async function runProbe() {
     setProbeLines([]); setProbeDone(false); setChannelSels([]); setProbing(true);
     const collected: string[] = [];
-    const qs = protectedNums.length ? `?protected=${protectedNums.join(',')}` : '';
-    const code = await streamPipeline(`/pipeline/probe${qs}`, {}, (ev) => {
+    const params: Record<string, string> = { server };
+    if (protectedNums.length) params.protected = protectedNums.join(',');
+    const code = await streamOrFail('/pipeline/probe', params, (ev) => {
       if (ev.type === 'line') { collected.push(ev.text); setProbeLines([...collected]); }
     });
     const ok = code === 0;
@@ -2155,22 +2224,23 @@ function DeployStep({ setup }: { setup: SetupState }) {
     let dcode: number;
     if (setup.mode === 'edit') {
       // Surgical deploy: create new, delete removed, update changed, leave unchanged.
-      dcode = await streamPipeline('/pipeline/surgical-deploy', {}, onDeployEvent);
+      dcode = await streamOrFail('/pipeline/surgical-deploy', { server }, onDeployEvent);
     } else {
       const body = {
         selections: channelSels.map(s => ({ original_number: s.number, deploy_number: s.deployNumber, include: s.include })),
         protected_numbers: protectedNums,
         no_delete: false,
+        server,
       };
-      dcode = await streamPipeline('/pipeline/deploy-selective', {}, onDeployEvent, body);
+      dcode = await streamOrFail('/pipeline/deploy-selective', {}, onDeployEvent, body);
     }
-    const dok = dcode === 0; setDeployOk(dok); setFailedChannels(failed);
+    const dok = dcode === 0; setDeployOk(dok); setFailedChannels(failed); setDeployLost(dcode === LOST);
     if (!dok && !failed) { setPhase('done'); return; }
 
     // 2) Art (optional)
     if (setup.fetchArt) {
       setPhase('art'); setArtStatus('running'); setArtLines([]);
-      const acode = await streamPipeline('/pipeline/images', {}, (ev) => { if (ev.type === 'line') setArtLines(l => [...l, ev.text]); });
+      const acode = await streamOrFail('/pipeline/images', {}, (ev) => { if (ev.type === 'line') setArtLines(l => [...l, ev.text]); });
       setArtStatus(acode === 0 ? 'ok' : 'warn');
     } else {
       setArtStatus('skip');
@@ -2178,7 +2248,7 @@ function DeployStep({ setup }: { setup: SetupState }) {
 
     // 3) Sync
     setPhase('sync'); setSyncStatus('running'); setSyncLines([]);
-    const scode = await streamPipeline('/pipeline/sync', {}, (ev) => { if (ev.type === 'line') setSyncLines(l => [...l, ev.text]); });
+    const scode = await streamOrFail('/pipeline/sync', {}, (ev) => { if (ev.type === 'line') setSyncLines(l => [...l, ev.text]); });
     setSyncStatus(scode === 0 ? 'ok' : 'warn');
 
     setPhase('done');
@@ -2219,9 +2289,11 @@ function DeployStep({ setup }: { setup: SetupState }) {
         <ResultsCard
           warn={!deployOk}
           title={deployOk ? `${deployStats.created ?? '?'} channels are live in Tunarr`
-            : partial ? 'Deploy failed for some channels' : 'Deploy failed'}
+            : partial ? 'Deploy failed for some channels'
+            : deployLost ? 'Lost the connection during the deploy' : 'Deploy failed'}
           subtitle={deployOk ? 'Here’s how it went'
             : partial ? 'The other channels are live in Tunarr. Deploy again to retry the ones that failed.'
+            : deployLost ? 'The deploy may still be running. Check Channels before you try again.'
             : 'Check the output below'}
         >
           <Stack gap="sm" mb="md">
@@ -2285,7 +2357,7 @@ function DeployStep({ setup }: { setup: SetupState }) {
             </Alert>
           )}
 
-          {!deployOk && <Box mb="md"><TerminalOutput lines={deployLines} done success={false} /></Box>}
+          {!deployOk && <Box mb="md"><TerminalOutput lines={deployLines} done={!deployLost} success={false} /></Box>}
 
           {cascaded && tunarrUrl && (
             <Group mb="md" gap="sm">
@@ -2404,7 +2476,9 @@ function DeployStep({ setup }: { setup: SetupState }) {
 
         {probing && <TerminalOutput lines={probeLines} done={false} success={false} />}
 
-        {probeDone && !probeOk && <Alert color="red" variant="light" icon={<IconX size={16} />}>Probe reported errors — review the output and fix channels.json.<Box mt="sm"><TerminalOutput lines={probeLines} done success={false} /></Box></Alert>}
+        {probeDone && !probeOk && <Alert color="red" variant="light" icon={<IconX size={16} />}>{probeLines.length === 1 && probeLines[0].startsWith('! ')
+          ? probeLines[0].slice(2)      // refused before it ran: the reason says what to do
+          : 'Probe reported errors — review the output and fix channels.json.'}<Box mt="sm"><TerminalOutput lines={probeLines} done success={false} /></Box></Alert>}
 
         {probeDone && probeOk && channelSels.length > 0 && (
           <>
@@ -2533,10 +2607,27 @@ export default function Run() {
   const [setup, setSetup] = useState<SetupState>({
     mode: 'edit', method: 'build', includeCollections: false, fetchArt: false, protectedNums: [], start: 1,
   });
+  // The one server this run builds and deploys for: read by the Setup step each time it
+  // opens, shown there, and sent with every later step. null = not known, so no later step.
+  const [server, setServer] = useState<string | null>(null);
+  const plannerServer = useRef<string | null>(null);
   const [planner, setPlanner] = useState<PlannerState>(blankPlanner);
   const [aiExtras, setAiExtras] = useState(false);
 
   const { method, includeCollections } = setup;
+
+  function handleServer(s: string | null) {
+    setServer(s);
+    if (!s) return;
+    if (plannerServer.current && plannerServer.current !== s) setPlanner(blankPlanner);   // picks are per server
+    plannerServer.current = s;
+  }
+
+  // A re-export may have replaced another server's library: show the Planner the new one.
+  function handleExported() {
+    if (planner.loaded) api.getFacets().then(f => { if (f.exists) setPlanner(p => ({ ...p, facets: f })); }).catch(() => {});
+    next();
+  }
 
   // Called when the user clicks Nuke: clears checked candidates and the AI Extras toggle.
   // genres/decades/comm/autoUpdate are preserved — only selections are reset.
@@ -2576,12 +2667,12 @@ export default function Run() {
         {steps.map(s => (
           <Stepper.Step key={s.key} label={s.label} description={s.desc}>
             <Box mt="lg">
-              {s.key === 'setup' && <SetupStep setup={setup} onChange={patchSetup} onDone={next} onNuke={handleNuke} />}
-              {s.key === 'export' && <ExportStep onDone={next} />}
-              {s.key === 'planner' && <PlannerStep planner={planner} setPlanner={setPlanner} setup={setup} aiExtras={aiExtras} setAiExtras={setAiExtras} onDone={next} />}
-              {s.key === 'discover' && <DiscoverStep discover curatePools={curatePools} onDone={next} />}
-              {s.key === 'collections' && <CollectionsStep start={setup.start} onDone={next} />}
-              {s.key === 'deploy' && <DeployStep setup={setup} />}
+              {s.key === 'setup' && <SetupStep setup={setup} server={server} onServer={handleServer} onChange={patchSetup} onDone={next} onNuke={handleNuke} />}
+              {server && s.key === 'export' && <ExportStep server={server} onDone={handleExported} />}
+              {server && s.key === 'planner' && <PlannerStep server={server} planner={planner} setPlanner={setPlanner} setup={setup} aiExtras={aiExtras} setAiExtras={setAiExtras} onDone={next} />}
+              {server && s.key === 'discover' && <DiscoverStep server={server} discover curatePools={curatePools} onDone={next} />}
+              {server && s.key === 'collections' && <CollectionsStep server={server} start={setup.start} onDone={next} />}
+              {server && s.key === 'deploy' && <DeployStep server={server} setup={setup} />}
             </Box>
           </Stepper.Step>
         ))}

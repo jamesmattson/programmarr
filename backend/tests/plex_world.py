@@ -539,7 +539,16 @@ class World:
             if isinstance(saved.get("programs"), list):     # as POSTed; Tunarr lists what airs
                 saved = {**programming_payload(saved["programs"][:self.lineup_fits]),
                          "schedule": saved["schedule"]}
-            return _json(saved)
+            known = {p["id"]: p for srv in self.servers
+                     for p in srv.tunarr_movies + srv.tunarr_episodes}
+            return _json({**saved, "programs": {pid: known.get(pid, p) for pid, p
+                                                in saved["programs"].items()}})
+        if method == "GET" and path.startswith("/api/channels/") and path.endswith("/programs"):
+            # Only ever asked for with ?limit=1: the first program, by title.
+            full = json.loads(self._tunarr("GET", path[:-1] + "ming", None).read())["programs"]
+            found = sorted((p["program"] for p in full.values() if p.get("program")),
+                           key=lambda p: p.get("title", ""))
+            return _json({"result": found[:1], "size": len(found[:1]), "total": len(full)})
         if method == "POST" and path == "/api/channels":
             ch = body["channel"]
             if any(c["number"] == ch["number"] for c in self.all_channels()):

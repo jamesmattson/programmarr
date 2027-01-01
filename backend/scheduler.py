@@ -171,21 +171,38 @@ def _run_cycle_blocking(apply: bool, only: int = None) -> dict:
     if not live:
         return summary
 
-    try:
-        library_index = channel_engine.build_library_index(tunarr_url)
-    except channel_engine.ChannelEngineError as e:
-        summary["error"] = f"library index failed: {e}"
+    # One index per server the live channels play from (no `server` key = Plex). A
+    # server whose index can't be built (e.g. Tunarr has no source for it) has its
+    # channels skipped and left untouched in Tunarr; the other server's still update.
+    indexes, index_errors = {}, {}
+    for server in channel_engine.servers_of(live):
+        try:
+            indexes[server] = channel_engine.build_index_for_server(tunarr_url, server, cfg)
+        except channel_engine.ChannelEngineError as e:
+            index_errors[server] = e
+    if not indexes:
+        if len(index_errors) == 1:
+            summary["error"] = f"library index failed: {next(iter(index_errors.values()))}"
+        else:
+            summary["error"] = "library index failed: " + "; ".join(
+                f"{channel_engine.SERVER_NAMES.get(s, s)}: {e}" for s, e in index_errors.items())
         return summary
-    movie_map, show_map = library_index
-    # None when the index carries no id index (title-only matching, as before).
-    id_index = channel_engine.library_id_index(library_index)
+    for ch in live:
+        err = index_errors.get(channel_engine.channel_server(ch))
+        if err is not None:
+            summary["skipped"].append({"number": ch.get("number"), "name": ch.get("name", "Unnamed"),
+                                       "reason": f"library index failed: {err}"})
 
-    id_label = _id_label_map(movie_map, show_map)
+    id_label = {}
+    for library_index in indexes.values():
+        id_label.update(_id_label_map(*library_index))
 
-    # Plex section lookup only if a live channel uses collection refs
+    # Plex section lookup only if a live Plex channel uses collection refs (a Jellyfin
+    # channel skips its collections — see channel_engine.resolve_content)
     plex_sections, collection_cache = [], {}
     if any(isinstance(it, dict) and "collection" in it
-           for ch in live for it in ch.get("content", [])):
+           for ch in live if channel_engine.channel_server(ch) == "plex"
+           for it in ch.get("content", [])):
         if plex_url and plex_token:
             plex_sections = channel_engine.get_plex_sections(plex_url, plex_token)
 
@@ -201,11 +218,18 @@ def _run_cycle_blocking(apply: bool, only: int = None) -> dict:
         for ch in live:
             number = ch.get("number")
             name = ch.get("name", "Unnamed")
+            server = channel_engine.channel_server(ch)
+            if server not in indexes:
+                continue  # its server's index failed — already skipped above, untouched
+            library_index = indexes[server]
+            movie_map, show_map = library_index
             resolved, _missing = channel_engine.resolve_content(
                 ch.get("content", []), movie_map, show_map,
                 plex_url=plex_url, plex_token=plex_token,
                 plex_sections=plex_sections, collection_cache=collection_cache,
-                franchise_index=franchise_index, id_index=id_index,
+                franchise_index=franchise_index,
+                # None when the index carries no id index (title-only matching, as before).
+                id_index=channel_engine.library_id_index(library_index), server=server,
             )
             fresh_ids = _program_ids(resolved)
 

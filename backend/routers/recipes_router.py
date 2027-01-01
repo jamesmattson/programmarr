@@ -42,6 +42,8 @@ class PreviewRequest(BaseModel):
     exclude: list[str] = []
     order: Optional[str] = None
     match: str = "title_contains"
+    # The channel's server ("jellyfin"); None / "plex" = Plex, as before.
+    server: Optional[str] = None
 
 
 @router.post("/recipes/preview")
@@ -60,15 +62,30 @@ def preview_recipe(req: PreviewRequest):
     """
     if not req.value.strip():
         raise HTTPException(400, "match value is required")
+    try:
+        server = channel_engine.channel_server_tag(req.server)   # None = Plex
+    except ValueError as e:
+        raise HTTPException(400, str(e))
 
     cfg = _load_config()
+    if server is not None:
+        # A server that isn't set up: the same 400 as the pipeline routes, before any
+        # Tunarr read. (Plex requests are unchanged.)
+        try:
+            channel_engine.run_server(cfg, server)
+        except channel_engine.ChannelEngineError as e:
+            raise HTTPException(400, str(e))
     tunarr_url = cfg.get("tunarr_url", "").rstrip("/")
     channel_engine.set_tunarr_auth_from_config(cfg)
     if not tunarr_url:
         raise HTTPException(400, "Tunarr not configured")
 
     try:
-        movie_map, show_map = channel_engine.build_library_index(tunarr_url)
+        # Only the channel's server's titles: a preview never lists another server's.
+        if server is None:
+            movie_map, show_map = channel_engine.build_library_index(tunarr_url)
+        else:
+            movie_map, show_map = channel_engine.build_library_index(tunarr_url, server)
     except channel_engine.ChannelEngineError as e:
         raise HTTPException(502, f"Tunarr library unavailable: {e}")
 

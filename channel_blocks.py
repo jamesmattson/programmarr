@@ -64,7 +64,8 @@ def resolve_order(configured: list | None) -> list:
     return filtered + tail
 
 
-def assign_numbers(order: list, counts: dict, start: int = DEFAULT_START) -> dict:
+def assign_numbers(order: list, counts: dict, start: int = DEFAULT_START,
+                   skip=None) -> dict:
     """Return {category: [channel numbers]} packed sequentially from ``start``.
 
     Categories in ``order`` that have no entry in ``counts`` (or a zero count)
@@ -75,6 +76,10 @@ def assign_numbers(order: list, counts: dict, start: int = DEFAULT_START) -> dic
         order:  Ordered list of category keys (from resolve_order).
         counts: {category_key: number_of_channels}.  Missing keys treated as 0.
         start:  The first channel number to assign (default 1).
+        skip:   Channel numbers that are already taken and must not be assigned
+                (e.g. the other media server's channels, which a run never
+                touches).  Packing simply steps over them.  None/empty = no gaps,
+                exactly the tight packing above.
 
     Returns:
         Dict mapping each category key (with count > 0) to its list of channel
@@ -85,11 +90,16 @@ def assign_numbers(order: list, counts: dict, start: int = DEFAULT_START) -> dic
                        {"marathon": 15, "movie": 8, "franchise": 3}, start=1)
         → {"marathon": [1..15], "movie": [16..23], "franchise": [24..26]}
     """
+    taken = {int(n) for n in skip} if skip else set()
     result: dict = {}
     cursor = int(start)
     for key in order:
         n = counts.get(key, 0)
         if n > 0:
-            result[key] = list(range(cursor, cursor + n))
-            cursor += n
+            nums = []
+            while len(nums) < n:
+                if cursor not in taken:
+                    nums.append(cursor)
+                cursor += 1
+            result[key] = nums
     return result

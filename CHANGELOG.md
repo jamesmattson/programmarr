@@ -4,6 +4,79 @@ All notable changes to Programmarr are documented here. This project follows
 [Semantic Versioning](https://semver.org/) and the spirit of
 [Keep a Changelog](https://keepachangelog.com/).
 
+## [Unreleased]
+
+### Added
+
+- **Jellyfin sources** (#36). If your Jellyfin server is a media source in Tunarr, Programmarr
+  can build channels from it. For now, add `jellyfin_url` and `jellyfin_api_key` to
+  `config.json` by hand. Like other secrets, the key is masked when the app sends settings
+  back, and changing the Jellyfin URL drops the saved key. With both servers set up the web
+  app builds Plex channels; use `--server jellyfin` on the CLI (`programmarr.py`,
+  `export.py`, `generate_no_ai.py`) for Jellyfin ones. Jellyfin channels can't use Plex
+  collections yet. With only Jellyfin set up, the web app still opens its first-run setup, so use
+  the CLI for now.
+- **Channels belong to one server** (#36). A Jellyfin channel is saved with
+  `"server": "jellyfin"`; a channel without it is a Plex channel, as every existing channel
+  is. Existing files are never rewritten. Each channel plays only from its own server's
+  library, so a title on both servers can't borrow the other server's copy, and each run
+  (export → build → deploy) is for one server. An Add/Edit deploy never changes or deletes the
+  other server's channels (one exception, after a CLI run that wasn't fully deployed, is in the
+  README's Jellyfin section), and the Planner remembers picks per server.
+- **The CLI can share the web app's channels** (#36). `programmarr.py` is now in the Docker
+  image (`docker exec -it programmarr python /app/programmarr.py`), and it uses the folder
+  `PROGRAMMARR_DATA` names for all its files. Without that setting it uses its own folder, as
+  before. Records kept in two folders aren't merged.
+
+### Fixed
+
+- **The Deploy step no longer waits forever when a request is refused.** It shows the reason and
+  lets you try again.
+- **A Nuke that waits for another deploy no longer mixes with it.** It works from what that deploy
+  left, and stops if you built a different lineup in the meantime. A finished deploy no longer
+  removes a lineup you built while it ran.
+
+### Changed
+
+- **Nuke keeps the other server's channels** (#36). Nuke wipes only the server you're
+  building for. The other server's channels stay in Tunarr and in `channels.json`, and new
+  channels are numbered around them. This holds even if that server has since been removed
+  from Settings. With both servers set up, the Setup step names the server it will wipe.
+- **The CLI keeps the other server's channels too** (#36). In `programmarr.py`, "Wipe all"
+  and "Preserve channels below a number" leave the other server's channels in Tunarr, and the
+  No-AI, AI-import and Collections paths keep them in `channels.json` with their numbers (new
+  channels, including an LLM channel on a kept number, are numbered around them). So do
+  `generate_no_ai.py` and `generate_from_collections.py` run on their own. A Plex-only setup
+  sees no difference.
+- **A wipe keeps channels of other servers that aren't in `channels.json`** (#36). Nuke and the
+  CLI's "Wipe all" / "Preserve below" look at what such a channel plays in Tunarr. If any of it
+  is from a server other than the one you're building for (Emby and local files included), the
+  channel is kept, named, and its number isn't reused. So is a channel where Tunarr counts
+  programs it can't place. A channel whose source was deleted in Tunarr counts as empty, since
+  Tunarr turns its programs into blank time, and is wiped as before. If a channel is listed in
+  `channels.json` for the server you're building for but plays only from others, it's kept too.
+  If Tunarr can't be read to check, the deploy stops before wiping anything. When every source
+  in Tunarr is of the type you're building for, nothing changes.
+- **The web app only builds and deploys for the server it shows** (#36). If the last export or the
+  waiting lineup is for another server, for example after a CLI Jellyfin export, the step stops
+  with a message and changes nothing. Running Export and building again clears it. Collections-only
+  runs start a new lineup instead, and say so. If the Setup step can't find out which server a run
+  is for, it asks you to try again before you can go on.
+- **A deploy that loses its connection says so.** The Deploy step no longer calls it failed or
+  waits forever: the deploy may still be running, so check Channels before trying again.
+- **The CLI checks again after you confirm a deploy** (#36). If the channels to keep or
+  `channels.json` changed since the dry run, for example by a web deploy, it stops without
+  deploying.
+- **An unreadable `channels.json` stops a deploy** (#36). If `channels.json` exists but can't
+  be read, a Nuke, the deploy dry-run, the deploy preview and the CLI's build and deploy steps
+  stop with a clear message to fix or remove the file, rather than guessing which channels to
+  keep. A missing file still means no channels, as before.
+- **A Plex run ignores Tunarr's Jellyfin sources** (#36). A Plex export and the library picker
+  no longer read Jellyfin libraries in Tunarr, so a Plex channel can't be built from titles
+  only Jellyfin has. This only affects setups whose Tunarr also has a Jellyfin source.
+- The error for a Tunarr with no supported source now ends "Emby and local-folder sources are
+  not supported." instead of "Jellyfin/Emby support is not implemented yet."
+
 ## [0.9.4] — 2026-12-31
 
 ### Fixed

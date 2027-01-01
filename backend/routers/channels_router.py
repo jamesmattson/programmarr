@@ -57,8 +57,28 @@ def get_channels():
     return load()
 
 
+def _server_tag_or_400(channel: dict):
+    """A channel's `server` as it should be stored: "jellyfin", or None (no key — Plex).
+    "plex" is accepted and stored as no key; any other value is a 400."""
+    try:
+        return channel_engine.channel_server_tag(channel.get("server"))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+def _set_server_tag(channel: dict, tag) -> None:
+    if tag:
+        channel["server"] = tag
+    else:
+        channel.pop("server", None)
+
+
 @router.put("/channels")
 def replace_channels(data: dict):
+    # Each channel keeps the server tag it was sent with; only a known one is stored.
+    for ch in data.get("channels") or []:
+        if isinstance(ch, dict) and "server" in ch:
+            _set_server_tag(ch, _server_tag_or_400(ch))
     save(data)
     return {"ok": True}
 
@@ -81,6 +101,18 @@ def update_channel(number: int, channel: dict):
             channel.pop("icon", None)
             if "icon" in ch:
                 channel["icon"] = ch["icon"]
+            # Which server a channel plays from is fixed when it's built: the editor's
+            # payload doesn't carry it, so keep the saved one — a save never drops a
+            # Jellyfin tag nor adds one to a Plex channel. A payload naming the other
+            # server is refused rather than silently ignored.
+            sent = _server_tag_or_400(channel)
+            saved = "jellyfin" if ch.get("server") == "jellyfin" else None
+            if "server" in channel and sent != saved:
+                raise HTTPException(400, "A channel's media server can't be changed by "
+                                         "editing it — build it again for the other server.")
+            channel.pop("server", None)
+            if "server" in ch:
+                channel["server"] = ch["server"]   # exactly as saved
             data["channels"][i] = channel
             save(data)
             return {"ok": True}
@@ -117,13 +149,17 @@ async def apply_channel(number: int):
 
     reached_tunarr = {"patched": False}  # set once Tunarr's channel has been patched
 
+    server = channel_engine.channel_server(ch)   # no `server` key = Plex, as always
+
     def _do():
-        library_index = channel_engine.build_library_index(tunarr_url)
+        # Only this channel's server's copies — never another server's.
+        library_index = channel_engine.build_index_for_server(tunarr_url, server, cfg)
         movie_map, show_map = library_index
         report = {}
 
         plex_sections, collection_cache = [], {}
-        if any(isinstance(it, dict) and "collection" in it for it in ch.get("content", [])):
+        if server == "plex" and any(isinstance(it, dict) and "collection" in it
+                                    for it in ch.get("content", [])):
             if plex_url and plex_token:
                 plex_sections = channel_engine.get_plex_sections(plex_url, plex_token)
 
@@ -133,6 +169,7 @@ async def apply_channel(number: int):
             plex_sections=plex_sections, collection_cache=collection_cache,
             franchise_index=channel_engine.load_franchise_index(DATA_DIR),
             id_index=channel_engine.library_id_index(library_index), report=report,
+            server=server,
         )
         if not resolved:
             raise channel_engine.ChannelEngineError(
@@ -267,16 +304,39 @@ def _tunarr_url_or_400(cfg):
     return tunarr_url
 
 
+def _lookup_server_or_400(server: str):
+    """The `server` query value as a library_cache server: None (Plex — also for "" and
+    "plex") or "jellyfin". Anything else is a 400."""
+    try:
+        return channel_engine.channel_server_tag(server or None)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
 @router.get("/library/lookup")
-async def library_lookup(title: str, kind: str = "", refresh: bool = False):
+async def library_lookup(title: str, kind: str = "", refresh: bool = False, server: str = ""):
     """Every movie/show in the library with exactly this title, each with a ready-to-save
     channel entry that carries its own ids ({"movie": .., "year": .., "ids": {..}}).
-    One match: the Add box pins it. Several: it asks. None: it adds the text as typed."""
+    One match: the Add box pins it. Several: it asks. None: it adds the text as typed.
+    `server` is the open channel's server ("jellyfin"); none given means Plex, as before —
+    only that server's items are offered."""
     if kind not in ("", "movie", "show"):
         raise HTTPException(400, "kind must be 'movie' or 'show'")
-    tunarr_url = _tunarr_url_or_400(_load_config())
+    server = _lookup_server_or_400(server)
+    cfg = _load_config()
+    if server is not None:
+        # A server that isn't set up: the same 400 as the pipeline routes, before any
+        # Tunarr read. (Plex requests are unchanged.)
+        try:
+            channel_engine.run_server(cfg, server)
+        except channel_engine.ChannelEngineError as e:
+            raise HTTPException(400, str(e))
+    tunarr_url = _tunarr_url_or_400(cfg)
     try:
-        library_index = await asyncio.to_thread(library_cache.get, tunarr_url, refresh)
+        if server is None:
+            library_index = await asyncio.to_thread(library_cache.get, tunarr_url, refresh)
+        else:
+            library_index = await asyncio.to_thread(library_cache.get, tunarr_url, refresh, server)
     except channel_engine.ChannelEngineError as e:
         raise HTTPException(502, str(e))
     id_index = channel_engine.library_id_index(library_index)
@@ -302,20 +362,25 @@ async def channel_review(number: int, refresh: bool = False):
     cfg = _load_config()
     tunarr_url = _tunarr_url_or_400(cfg)
     plex_url, plex_token = cfg.get("plex_url", "").rstrip("/"), cfg.get("plex_token", "")
+    server = channel_engine.channel_server(ch)   # no `server` key = Plex, as always
 
     def _check():
-        library_index = library_cache.get(tunarr_url, refresh)
+        # This channel's server's cached index — another server's is never used.
+        library_index = (library_cache.get(tunarr_url, refresh) if server == "plex"
+                         else library_cache.get(tunarr_url, refresh, server))
         movie_map, show_map = library_index
         content = ch.get("content", [])
         plex_sections = []
-        if plex_url and plex_token and any(isinstance(it, dict) and "collection" in it for it in content):
+        if server == "plex" and plex_url and plex_token and any(
+                isinstance(it, dict) and "collection" in it for it in content):
             plex_sections = channel_engine.get_plex_sections(plex_url, plex_token)
         report = {}
         channel_engine.resolve_content(
             content, movie_map, show_map, plex_url=plex_url, plex_token=plex_token,
             plex_sections=plex_sections, collection_cache={},
             franchise_index=channel_engine.load_franchise_index(DATA_DIR),
-            id_index=channel_engine.library_id_index(library_index), report=report)
+            id_index=channel_engine.library_id_index(library_index), report=report,
+            server=server)
         return channel_engine.summarize_report(report)
 
     try:
