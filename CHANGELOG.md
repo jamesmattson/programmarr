@@ -30,19 +30,6 @@ All notable changes to Programmarr are documented here. This project follows
 
 ### Fixed
 
-- **Channels with movies play again on Tunarr 2026.10.4 and later** (#49). Those versions
-  removed the kind of schedule slot Programmarr used for movies, so channels with movies were
-  created empty. Movies now play from a Tunarr custom show that Programmarr makes for each
-  channel. Older Tunarr versions that don't accept the custom show still get the old slot.
-- **Live channels with more movies than fit in Tunarr's 30-day lineup** are no longer rewritten
-  on every check when nothing changed. This applies where the movies play from a custom show.
-- **A channel that fails now fails the deploy.** The other channels are still tried, the failed
-  ones are named at the end, and a new channel that couldn't be filled is removed instead of
-  being left empty. Before, the deploy reported success.
-- **Programmarr's record matches Tunarr after a failed deploy.** Only what was really created,
-  updated or deleted is saved, and the lineup you built is kept, so deploying it again does the
-  rest.
-- **Save and Apply and live updates report it** when Tunarr refuses the programming.
 - **The Deploy step no longer waits forever when a request is refused.** It shows the reason and
   lets you try again.
 - **A Nuke that waits for another deploy no longer mixes with it.** It works from what that deploy
@@ -51,12 +38,6 @@ All notable changes to Programmarr are documented here. This project follows
 
 ### Changed
 
-- **Channel art and the Plex sync still run when only some channels failed**, in the web app and
-  the CLI. The deploy still shows as failed, with the failed channels named. Both are skipped if
-  the deploy stopped before the end, or didn't create or update anything.
-- **Channel art leaves other people's channels alone.** If the Tunarr channel at a number has a
-  different name than the one in `channels.json`, its icon isn't touched.
-- **A deploy started in the web app finishes even if you close the browser.**
 - **Nuke keeps the other server's channels** (#36). Nuke wipes only the server you're
   building for. The other server's channels stay in Tunarr and in `channels.json`, and new
   channels are numbered around them. This holds even if that server has since been removed
@@ -81,8 +62,8 @@ All notable changes to Programmarr are documented here. This project follows
   with a message and changes nothing. Running Export and building again clears it. Collections-only
   runs start a new lineup instead, and say so. If the Setup step can't find out which server a run
   is for, it asks you to try again before you can go on.
-- **A deploy that loses its connection says so.** The Deploy step no longer calls it failed: the
-  deploy may still be running, so check Channels before trying again.
+- **A deploy that loses its connection says so.** The Deploy step no longer calls it failed or
+  waits forever: the deploy may still be running, so check Channels before trying again.
 - **The CLI checks again after you confirm a deploy** (#36). If the channels to keep or
   `channels.json` changed since the dry run, for example by a web deploy, it stops without
   deploying.
@@ -95,6 +76,33 @@ All notable changes to Programmarr are documented here. This project follows
   only Jellyfin has. This only affects setups whose Tunarr also has a Jellyfin source.
 - The error for a Tunarr with no supported source now ends "Emby and local-folder sources are
   not supported." instead of "Jellyfin/Emby support is not implemented yet."
+
+## [0.9.4] — 2026-12-31
+
+### Fixed
+
+- **Channels with movies play again on Tunarr 2026.10.4 and later** (#49). Those versions
+  removed the kind of schedule slot Programmarr used for movies, so channels with movies were
+  created empty. Movies now play from a Tunarr custom show that Programmarr makes for each
+  channel. Older Tunarr versions that don't accept the custom show still get the old slot.
+- **Live channels with more movies than fit in Tunarr's 30-day lineup** are no longer rewritten
+  on every check when nothing changed. This applies where the movies play from a custom show.
+- **A channel that fails now fails the deploy.** The other channels are still tried, the failed
+  ones are named at the end, and a new channel that couldn't be filled is removed instead of
+  being left empty. Before, the deploy reported success.
+- **Programmarr's record matches Tunarr after a failed deploy.** Only what was really created,
+  updated or deleted is saved, and the lineup you built is kept, so deploying it again does the
+  rest.
+- **Save and Apply and live updates report it** when Tunarr refuses the programming.
+
+### Changed
+
+- **Channel art and the Plex sync still run when only some channels failed**, in the web app and
+  the CLI. The deploy still shows as failed, with the failed channels named. Both are skipped if
+  the deploy stopped before the end, or didn't create or update anything.
+- **Channel art leaves other people's channels alone.** If the Tunarr channel at a number has a
+  different name than the one in `channels.json`, its icon isn't touched.
+- **A deploy started in the web app finishes even if you close the browser.**
 
 ### Upgrade notes
 
