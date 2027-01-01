@@ -32,7 +32,7 @@ def _write(pr, filename, channels):
     (pr._test_data_dir / filename).write_text(json.dumps(data), encoding="utf-8")
 
 
-def test_probe_targets_draft_when_present(pr):
+def test_probe_targets_draft_when_present(pr, monkeypatch):
     captured = {}
 
     async def fake_locked_stream(script, args, tag):
@@ -40,7 +40,7 @@ def test_probe_targets_draft_when_present(pr):
         return
         yield  # pragma: no cover — keeps this an async generator
 
-    pr._locked_stream = fake_locked_stream
+    monkeypatch.setattr(pr, "_locked_stream", fake_locked_stream)
     _write(pr, "channels.json", [{"number": 10, "name": "Deployed", "content": []}])
     _write(pr, "channels.draft.json", [{"number": 1, "name": "Drafted", "content": []}])
 
@@ -51,7 +51,7 @@ def test_probe_targets_draft_when_present(pr):
     assert captured["args"][i + 1] == "channels.draft.json"
 
 
-def test_probe_falls_back_to_default_without_draft(pr):
+def test_probe_falls_back_to_default_without_draft(pr, monkeypatch):
     captured = {}
 
     async def fake_locked_stream(script, args, tag):
@@ -59,7 +59,7 @@ def test_probe_falls_back_to_default_without_draft(pr):
         return
         yield  # pragma: no cover
 
-    pr._locked_stream = fake_locked_stream
+    monkeypatch.setattr(pr, "_locked_stream", fake_locked_stream)
     _write(pr, "channels.json", [{"number": 10, "name": "Deployed", "content": []}])
     # no channels.draft.json
 
@@ -69,7 +69,7 @@ def test_probe_falls_back_to_default_without_draft(pr):
     assert "--json" not in captured["args"]
 
 
-def test_probe_forwards_protected(pr):
+def test_probe_forwards_protected(pr, monkeypatch):
     captured = {}
 
     async def fake_locked_stream(script, args, tag):
@@ -77,7 +77,7 @@ def test_probe_forwards_protected(pr):
         return
         yield  # pragma: no cover
 
-    pr._locked_stream = fake_locked_stream
+    monkeypatch.setattr(pr, "_locked_stream", fake_locked_stream)
     _write(pr, "channels.draft.json", [{"number": 1, "name": "Drafted", "content": []}])
 
     asyncio.run(_collect(pr, protected="10,20"))
